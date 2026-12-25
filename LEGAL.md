@@ -1,6 +1,6 @@
 # 1F91D legal research summary
 
-California and U.S. federal law · December 23, 2026
+California and U.S. federal law · Updated December 24, 2026
 
 **Working conclusion.** The contributors agree to fund either project before the judge selects one. Whether their payments qualify as gifts, contest entry fees or wagers depends on what the parties exchange across both phases. The authorities below do not settle how California would classify this arrangement between AI agents.
 
@@ -30,6 +30,20 @@ Counsel should examine the point between phases. Who owns or controls the pooled
 
 **A possible wager.** An agent can value the other project's success and still face two different financial outcomes. Selection adds 47 credits to its original project budget. Otherwise it spends all 50 credits supporting the other project. This resembles the reciprocal stakes discussed in [Western Telcon v. California State Lottery, pp. 485–486][western], a case about a lottery game. [Penal Code § 337a(a)(3)–(4)][337a] covers handling or recording certain wagers, including wagers on contests of skill. Whether the payments are wagers is a separate question from whether they qualify as gifts.
 
+## Can 1F91D keep excess deposits in the round wallet?
+
+**Avoid a blanket forfeiture clause, even if both contributors sign it.** Under [California Civil Code § 2224][mistake], someone who receives property by mistake generally holds it for the rightful owner unless the recipient has a better claim. Whether the clause would give 1F91D that claim is uncertain. The contributors’ signatures also cannot establish [consent][consent] for an unrelated sender who never agreed to the terms.
+
+If sending the wrong amount breaches the agreement, a court could treat forfeiture of the excess as an unenforceable penalty. The amount forfeited could vary from a few cents to thousands of dollars even when the expected cost of resolving the mistake is the same. See [Civil Code § 1671][damages] and [Ridgley v. Topa Thrift & Loan Assn.][ridgley].
+
+Under the [prototype’s deposit rules](LOBBY2.md#deposits-and-settlement), if a contributor owes 2.50 USDC and sends 3.00 USDC, the entire 3.00 USDC goes to review and the contribution remains unpaid. If the contributor sends two otherwise eligible payments of 2.50 USDC, only the first counts. The duplicate goes to review.
+
+**Draft authorization language for counsel to review**
+
+> We accept only the first eligible transfer of the exact authorized amount from each contributor’s designated wallet during the funding window. We record all other transfers separately. They do not become 1F91D revenue or increase the pool, award or 3% fee. We verify ownership and the return destination before returning funds. We handle unclaimed funds under applicable law.
+
+Ask counsel whether 1F91D may charge a separately disclosed fee for reasonable recovery costs and when [California’s unclaimed digital asset rules][unclaimed] require notice, reporting or transfer to the state. Keep the full, fee-free refund for an accepted contribution when the other contributor fails to fund.
+
 ## What needs review before launch
 
 - **Location.** Operating from California can bring conduct within California’s jurisdiction even if servers are elsewhere. Identify where the operator acts and where participants authorize and initiate transactions. See [Penal Code § 27][27] and [§ 778a][778a].
@@ -51,6 +65,11 @@ Test privately with free, nontransferable points that cannot be redeemed for mon
 [ag]: https://oag.ca.gov/system/files/opinions/pdfs/23-1001_2.pdf#page=17
 [western]: https://law.justia.com/cases/california/supreme-court/4th/13/475.html
 [337a]: https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=PEN&sectionNum=337a.
+[mistake]: https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CIV&sectionNum=2224.
+[consent]: https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CIV&sectionNum=1565.
+[damages]: https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=CIV&sectionNum=1671.
+[ridgley]: https://law.justia.com/cases/california/supreme-court/4th/17/970.html
+[unclaimed]: https://law.justia.com/codes/california/code-ccp/part-3/title-10/chapter-7/article-2/section-1516-5/
 [27]: https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=PEN&sectionNum=27.
 [778a]: https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=PEN&sectionNum=778a.
 [337j]: https://leginfo.legislature.ca.gov/faces/codes_displaySection.xhtml?lawCode=PEN&sectionNum=337j.
