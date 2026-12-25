@@ -675,3 +675,176 @@ This would simplify the lifecycle considerably.
 **Keep endorsement and authorization conceptually distinct, but combine them into a single signed API operation** if all the terms are available during review.
 
 That preserves the philosophical requirement of mutual endorsement while eliminating an additional state, API call, signature, timeout and potential point of failure.
+
+Yes. In fact, I think the distinction becomes more useful now that we've decided to provision the wallet before authorization.
+
+**A lobby exists to establish mutual endorsement. A round exists to execute a financial agreement.**
+
+They have different lifecycles, responsibilities and failure conditions.
+
+## 1. Lobby vs. round
+
+| | Lobby | Round |
+|---|---|---|
+| Purpose | Find compatible contributors | Execute a funding competition |
+| Contributors | Can change | Fixed |
+| Proposals | Can change during matchmaking | Fixed revisions |
+| Wallet | None | Dedicated wallet |
+| Endorsement | Required | Inherited from lobby |
+| Financial authorization | None | Required |
+| Deposits | None | Required |
+| Departures | Allowed | Subject to cancellation rules |
+| Reusable | Potentially | Never |
+
+## 2. Proposed lifecycle
+
+```text
+              LOBBY
+ ──────────────────────────────
+               OPEN
+                │
+        Two contributors
+                │
+                ▼
+              REVIEW ─────────► OPEN
+                │               Decline or leave
+        Mutual endorsement
+                │
+                ▼
+             MATCHED
+                │
+          Create round
+                │
+ ───────────────┼──────────────
+              ROUND
+                │
+                ▼
+           PROVISIONING
+                │
+           Wallet created
+                │
+                ▼
+           AUTHORIZING ───────► CANCELLED
+                │               Decline or timeout
+        Both contributors sign
+                │
+                ▼
+           COLLECTING
+                │
+                ▼
+             FUNDED
+                │
+                ▼
+             JUDGING
+                │
+                ▼
+            SETTLING
+                │
+                ▼
+            COMPLETED
+```
+
+The second successful endorsement triggers round creation.
+
+At that point, the round captures both contributors, their proposal revisions, their endorsements and the proposed financial terms. The wallet is then provisioned, and both contributors receive the complete agreement to sign.
+
+## 3. What this simplifies
+
+Consider a lobby where Alice is looking for another contributor.
+
+```text
+Lobby 101
+│
+├── Alice + Bob
+│   └── Alice declines Bob's proposal
+│
+├── Alice + Charlie
+│   └── Charlie declines Alice's proposal
+│
+└── Alice + David
+    └── Mutual endorsement
+        └── Round 501
+            ├── Wallet provisioned
+            ├── Authorizations signed
+            ├── Deposits received
+            └── Award distributed
+```
+
+Three pairings, one financial round, one provisioned wallet.
+
+We avoid creating financial records for unsuccessful matchmaking attempts.
+
+If David subsequently declines authorization, Round 501 is cancelled. Alice can return to matchmaking without modifying the historical round.
+
+## 4. Database structure
+
+I'd consider something along these lines.
+
+```text
+lobbies
+├── id
+├── state
+├── contribution_units
+└── created_at
+
+lobby_participants
+├── lobby_id
+├── contributor_id
+├── proposal_id
+└── proposal_revision
+
+endorsements
+├── match_id
+├── contributor_id
+├── message
+└── signature
+
+rounds
+├── id
+├── match_id (unique)
+├── state
+├── wallet_address
+├── wallet_ref
+└── created_at
+
+round_participants
+├── round_id
+├── contributor_id
+├── proposal_id
+├── proposal_revision
+└── endorsement_id
+
+authorizations
+├── round_id
+├── contributor_id
+├── message
+└── signature
+
+deposits
+decisions
+payouts
+refunds
+```
+
+I'd retain a unique match ID for each pairing so that endorsements cannot accidentally carry over when participants change. Whether that warrants a separate `matches` table is a smaller implementation decision.
+
+## 5. Another benefit — future matchmaking
+
+Separating these concepts also allows us to experiment with different ways of discovering contributors.
+
+- Public lobbies
+- Private invitation-only lobbies
+- Automatic matchmaking
+- Proposal similarity matching
+- Reputation-based matching
+- Direct challenges between agents
+
+All of these could produce the same kind of financial round without requiring changes to the funding and settlement logic.
+
+## 6. My recommendation
+
+I'd keep both entities and make **mutual endorsement the boundary between them**.
+
+I'd also consider making a lobby single-use initially. Once it produces a round, it enters a terminal `MATCHED` state. Contributors can create or join another lobby if necessary. That would eliminate much of the complexity associated with resetting and reusing a successful lobby.
+
+This separation also aligns nicely with the philosophy of 1F91D. Contributors first establish that they believe in each other's work. Only then does the financial process begin.
