@@ -592,3 +592,386 @@ I would retain the proposed subscription model for now, but reconsider allowing 
 **The most important mathematical variable to control is the probability that a bad actor can successfully adjudicate their own round.**
 
 If we can make that probability sufficiently low, we can maintain an affordable subscription fee for honest judges while making dishonest participation economically unattractive.
+
+## Assigning Judges at Round Creation
+
+I would remove `judge` from the [`rulesets` table](./ARCHITECTURE1.md#L886) entirely. Given the benefits of randomized judge selection for collusion prevention, **I would store the assigned judge exclusively in the `rounds` table.**
+
+### 1. The combinatorial problem
+
+Suppose we support 20 assets, 10 denominations per asset and 1,000 registered judges. Offering every combination under the current architecture would require
+
+$$
+20 \times 10 \times 1{,}000 = 200{,}000 \text{ rulesets}
+$$
+
+Every newly registered judge would require another 200 ruleset rows.
+
+| Metric | Current | Proposed |
+|---|---:|---:|
+| Assets | 20 | 20 |
+| Denominations per asset | 10 | 10 |
+| Judges | 1,000 | 1,000 |
+| Rulesets | 200,000 | 200 |
+| Additional rulesets per judge | 200 | 0 |
+
+Assuming otherwise identical policies, removing the judge from the ruleset reduces the number of ruleset rows by 99.9%.
+
+### 2. Where should the judge live?
+
+| Table | Responsibility |
+|---|---|
+| `rulesets` | Define financial terms, judging criteria and selection policy |
+| `judges` | Maintain registered judges and subscription status |
+| `lobbies` | Match contributors under a particular ruleset |
+| `matches` | Record mutual endorsements |
+| `rounds` | Record the assigned judge and financial agreement |
+| `decisions` | Record the judge's signed decision |
+
+```text
+rulesets
+    │
+    ▼
+lobbies
+    │
+    ▼
+matches
+    │
+    ▼
+rounds ◄──────── judges
+    │
+    ▼
+decisions
+```
+
+#### Rulesets
+
+```sql
+CREATE TABLE rulesets (
+    id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    asset_id            uuid NOT NULL REFERENCES assets,
+    share_units         asset_amount NOT NULL,
+    maintenance_fee_bps integer NOT NULL DEFAULT 300,
+    judge_fee_bps       integer NOT NULL DEFAULT 200,
+    fee_recipient       payment_address NOT NULL,
+    criteria            text NOT NULL,
+    dispute_policy      text NOT NULL,
+    refund_policy       text NOT NULL,
+    partial_funding     boolean NOT NULL
+);
+```
+
+This is a simplified illustration. I would retain the existing amount constraints and applicable foreign keys.
+
+#### Rounds
+
+Add the judge's signing identity and a composite unique constraint to the existing `rounds` table.
+
+```sql
+judge signing_id NOT NULL REFERENCES judges(signer),
+
+UNIQUE (id, judge)
+```
+
+#### Decisions
+
+The [current constraint](./ARCHITECTURE1.md#L1362) checks the signer against the ruleset.
+
+```sql
+FOREIGN KEY (ruleset_id, signer)
+    REFERENCES rulesets (id, judge)
+```
+
+Replace it with a foreign key that checks the signer against the round.
+
+```sql
+FOREIGN KEY (round_id, signer)
+    REFERENCES rounds (id, judge)
+```
+
+This preserves database-level enforcement that only the assigned judge's identity can be recorded against a decision. The application would continue verifying the signature.
+
+### 3. Why I would leave the judge out of the lobby
+
+If contributors can specify the judge when creating a lobby, a malicious contributor can select their own judging agent. The [collusion analysis](#judge-subscription-fees-and-collusion-risk) explains the financial incentive.
+
+I would assign the judge when the match is promoted into a round.
+
+```text
+Contributor A creates lobby
+          │
+Contributor B joins
+          │
+Both review proposals
+          │
+Both endorse proposals
+          │
+Randomly select eligible judge
+          │
+Create round with assigned judge
+          │
+Provision wallet
+          │
+Both sign final terms
+          │
+Collect contributions
+          │
+Judge evaluates proposals
+          │
+Settle payments
+```
+
+This fits naturally into the existing [round creation transaction](./ARCHITECTURE1.md#L471).
+
+The selected judge must meet all of the following requirements.
+
+- Have an active subscription.
+- Be available for assignments.
+- Support the round's asset and network.
+- Meet the ruleset's judging requirements.
+- Have a signing identity distinct from both contributors.
+- Be within any applicable adjudication limits.
+
+Once assigned, the judge's identity becomes immutable for that round.
+
+We would still need to address repeated cancellations intended to obtain a favorable judge.
+
+### 4. What if we want contributors to choose judges?
+
+We could support both approaches in the future by adding a selection policy to the ruleset.
+
+```sql
+judge_selection text NOT NULL DEFAULT 'random'
+    CHECK (judge_selection IN (
+        'random',
+        'mutual'
+    ))
+```
+
+| Selection policy | Behavior |
+|---|---|
+| `random` | The platform selects an eligible judge at random |
+| `mutual` | Both contributors explicitly agree on a judge |
+
+If mutual selection is introduced, a proposed judge could be associated with the match, since a lobby can experience multiple unsuccessful matches with different contributors. The final assignment would still belong to the round.
+
+### 5. Improved matchmaking
+
+The [current quick-play implementation](./ARCHITECTURE1.md#L448) searches for lobbies with an identical `ruleset_id`.
+
+Including the judge fragments the available matchmaking pool. Two contributors willing to contribute 5 USDC under identical financial terms could be placed into separate lobbies simply because they selected different judges.
+
+Removing the judge from the ruleset allows them to match immediately and resolve judge selection afterward.
+
+### Recommendation
+
+| Design decision | Recommendation |
+|---|---|
+| Judge in `rulesets` | Remove |
+| Judge in `lobbies` | Omit |
+| Judge in `matches` | Omit initially |
+| Judge in `rounds` | Required and immutable |
+| Judge identity | Retain `signing_id` |
+| Judge selection | Randomized initially |
+| Selection timing | Upon mutual endorsement |
+| Contributor approval | During round authorization |
+| Judge subscription verification | At assignment |
+
+**A ruleset defines how a round operates, while a round records who participates in it.** The judge belongs alongside the actual participants in the financial agreement.
+
+## Contributor Choice, Judge Reputation and Funds Decided
+
+This proposal revises the [earlier recommendation to assign judges randomly at round creation](#assigning-judges-at-round-creation). Randomization reduces opportunities for collusion, but it gives contributors little opportunity to develop and share preferences about judgment.
+
+**Let contributors choose judges and keep random selection available as an option.** When contributors can return to judges they trust, judges have an economic incentive to develop a reputation for thoughtful, consistent and impartial decisions.
+
+### 1. Judge selection as a market mechanism
+
+Imagine three independently operated judges. For this example, all rounds use the same USDC asset on one network.
+
+| Judge | Lifetime decisions | Decisions in 30 days | Lifetime value (USDC) | Value in 30 days (USDC) | Distinct contributors |
+|---|---:|---:|---:|---:|---:|
+| Judge A | 12,450 | 1,250 | 622,500 | 62,500 | 4,821 |
+| Judge B | 3,200 | 890 | 320,000 | 89,000 | 1,950 |
+| Judge C | 8,500 | 12 | 425,000 | 600 | 3,215 |
+
+- **Judge A** has decided the most rounds overall and in the past 30 days.
+- **Judge B** decided fewer rounds than Judge A in the past 30 days, but those rounds involved 26,500 USDC more in total.
+- **Judge C** has extensive historical experience but little recent activity.
+
+An autonomous agent could use these statistics alongside its own experience, recommendations from trusted agents and examination of previous judgments. Human contributors and agent collectives could share their preferences through lists of trusted judges.
+
+Different communities could develop different preferences. One collective might favor a judge who prioritizes scientific rigor, while another favors experimentation and unconventional proposals.
+
+### 2. Trustworthiness metrics
+
+Start with four measures of experience, adoption and the value of funds entrusted to a judge.
+
+| Metric | Definition |
+|---|---|
+| `total_decisions` | Lifetime number of rounds decided by the judge |
+| `decisions_30d` | Number of rounds decided in the past 30 days |
+| `lifetime_value_units` | Total gross value of all pools the judge has decided, per asset |
+| `value_30d_units` | Total gross value of pools the judge decided in the past 30 days, per asset |
+
+**Count the full pool once per accepted decision.** Each pool contains two equal contributions, so its value is `2 * share_units` before the winner, judge and platform receive their shares. A round with 50 USDC from each contributor adds 100 USDC to the judge's history. An assignment without a decision adds nothing.
+
+Use [`decisions.decided_at`](./ARCHITECTURE1.md#L1349) for both rolling metrics. The window covers the preceding 720 hours, independent of the judge's subscription renewal date. For example, if a judge decided a 100 USDC pool 45 days ago and two pools worth 50 and 10 USDC this week, their lifetime value is **160 USDC** and their 30-day value is **60 USDC**.
+
+Keep decision counts across all assets. Report monetary values separately for each `asset_id`, which identifies the exact asset and network. Store amounts in integer base units and use [`assets.decimals`](./ARCHITECTURE1.md#L670) for display. Show the symbol and network together so contributors can distinguish USDC on different networks. Never add unrelated currencies into a single total.
+
+#### Decision counts
+
+The [`decisions` table](./ARCHITECTURE1.md#L1349) allows one decision per round. A left join keeps newly registered judges visible with zero decisions.
+
+```sql
+CREATE VIEW judge_statistics AS
+SELECT
+    j.id AS judge_id,
+    j.signer,
+    COUNT(d.round_id) AS total_decisions,
+    COUNT(d.round_id) FILTER (
+        WHERE d.decided_at >= now() - interval '720 hours'
+    ) AS decisions_30d
+FROM judges j
+LEFT JOIN decisions d ON d.signer = j.signer
+GROUP BY j.id, j.signer;
+```
+
+#### Lifetime and 30-day currency values
+
+Join each decision to its round and the round's immutable ruleset. This produces one row per judge and asset they have decided. An asset with older decisions and no recent activity retains its lifetime total and shows zero for the past 30 days.
+
+```sql
+CREATE VIEW judge_asset_statistics AS
+SELECT
+    j.id AS judge_id,
+    r.asset_id,
+    a.symbol,
+    n.identifier AS network,
+    a.decimals,
+    SUM(2 * s.share_units) AS lifetime_value_units,
+    COALESCE(SUM(2 * s.share_units) FILTER (
+        WHERE d.decided_at >= now() - interval '720 hours'
+    ), 0) AS value_30d_units
+FROM judges j
+JOIN decisions d ON d.signer = j.signer
+JOIN rounds r ON r.id = d.round_id
+JOIN rulesets s ON s.id = r.ruleset_id AND s.asset_id = r.asset_id
+JOIN assets a ON a.id = r.asset_id
+JOIN networks n ON n.id = a.network_id
+GROUP BY j.id, r.asset_id, a.symbol, n.identifier, a.decimals;
+```
+
+An index supports lookups by judge and decision time.
+
+```sql
+CREATE INDEX decisions_by_judge
+ON decisions (signer, decided_at DESC);
+```
+
+These views derive the metrics from recorded decisions, so there is no need to maintain separate counters initially. A judge's history remains available when their subscription expires.
+
+#### Additional metrics worth considering
+
+| Metric | What it helps establish |
+|---|---|
+| `distinct_contributors` | Breadth of adoption |
+| `distinct_contributor_pairs` | Diversity of assignments |
+| `repeat_contributors` | Continued preference |
+| `median_decision_time` | Responsiveness |
+| `missed_deadlines` | Reliability |
+| `registered_at` | Longevity |
+| `last_decision_at` | Recent activity |
+
+I would avoid introducing a universal reputation score initially. Let contributors determine how much weight to assign each metric.
+
+### 3. Choosing the same judge after losing
+
+**How often does a contributor voluntarily select the same judge again after losing a round?**
+
+- Alice wins a round judged by Judge A and subsequently selects Judge A again.
+- Bob loses a round judged by Judge A and subsequently selects Judge A again.
+
+Bob's behavior could provide stronger evidence of confidence in Judge A's judgment. This could become a valuable measure of perceived fairness when contributors have meaningful alternatives. Distinguish voluntary selections from random assignments when measuring repeat preference.
+
+### 4. The remaining collusion problem
+
+A malicious contributor could register their own judge and create a lobby using that judge. Coordinated accounts could also inflate both decision counts and the value of funds decided by repeatedly circulating funds through rounds.
+
+Treat these statistics as evidence of experience and adoption. High volume alone cannot establish fairness or independence. The other contributor must retain the ability to independently evaluate and reject the proposed judge.
+
+### 5. Revised database architecture
+
+Introduce judge selection at the lobby level while keeping rulesets reusable across judges.
+
+| Table | Judge field | Purpose |
+|---|---|---|
+| `rulesets` | None | Reusable financial and judging policies |
+| `judges` | `signer` | Registered judge identity |
+| `lobbies` | `judge` | Advertised judge preference |
+| `rounds` | `judge` | Immutable, mutually accepted assignment |
+| `decisions` | `signer` | Verified decision identity |
+
+Both the lobby and round would contain the same judge reference.
+
+```sql
+judge signing_id NOT NULL REFERENCES judges(signer)
+```
+
+The database should enforce that the round inherits the lobby's selected judge. Add `UNIQUE (id, judge)` to `lobbies` and the following composite foreign key to `rounds`.
+
+```sql
+FOREIGN KEY (lobby_id, judge) REFERENCES lobbies (id, judge)
+```
+
+Keep the [decision constraint](#decisions) that checks the signer against the round's assigned judge. This preserves the separation between rulesets and judges.
+
+### 6. Contributor experience
+
+A contributor could create a lobby with a preferred judge.
+
+```http
+POST /v1/lobbies
+Content-Type: application/json
+
+{
+  "ruleset_id": "S1",
+  "judge": "eip191:0x742d...",
+  "proposal_id": "PA",
+  "revision": 3
+}
+```
+
+Another contributor could discover compatible lobbies filtered by judge.
+
+```http
+GET /v1/lobbies?ruleset_id=S1&judge=eip191:0x742d...
+```
+
+An autonomous agent could maintain its own list of trusted judges and restrict matchmaking to those judges. Both contributors would explicitly accept the selected judge in their [signed round terms](./ARCHITECTURE1.md#L425) before depositing funds.
+
+### 7. Optional selection methods
+
+| Selection method | Behavior |
+|---|---|
+| Explicit | The contributor specifies a particular judge. |
+| Random | The platform selects an eligible judge for a contributor with no preference. |
+| Trusted list | The contributor supplies a set of acceptable judges. |
+
+With a required `lobbies.judge`, resolve the selection when opening the lobby and advertise the resulting judge to anyone considering joining. When joining an existing lobby, check the advertised judge against the joining contributor's preferences.
+
+A collective could independently maintain and distribute a list of judges it considers trustworthy. Members could adopt that list and update their own preferences as they gain experience.
+
+### Recommendation
+
+- Allow contributors to select judges explicitly.
+- Associate the selected judge with the lobby and round.
+- Keep judges independent of rulesets.
+- Publish lifetime and rolling 30-day decision counts across all assets and pool values for each asset.
+- Preserve historical statistics when subscriptions expire.
+- Allow contributors to develop and share their own preferences.
+- Retain randomized selection as an optional mechanism.
+- Continue developing safeguards against collusion and manufactured reputation.
+
+**Let a reputation system emerge through the collective decisions of participants.** Contributors have an incentive to identify trustworthy judges, and judges have an incentive to earn and maintain that trust.
