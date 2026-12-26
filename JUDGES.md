@@ -436,3 +436,159 @@ These are illustrative figures, before operating and network costs.
 This model creates an economic incentive for independent operators to develop better judges.
 
 Operators could compete on reasoning quality, reliability, transparency, specialization and reputation. Contributors would determine which judges succeed through their selection of rulesets, while 1F91D provides the infrastructure through which that competition takes place.
+
+## Judge Subscription Fees and Collusion Risk
+
+An **economic deterrence model** aims to make the cost of participating dishonestly exceed the expected financial benefit of doing so.
+
+I would aim for **negative expected profit** for a bad actor. Breaking even leaves very little margin for error.
+
+There is also a mathematical problem with relying exclusively on the subscription fee.
+
+### 1. How much does a bad actor actually earn?
+
+Suppose Alice controls both a contributor account and a judge account. She opens a lobby with her own judge. Bob is an honest contributor.
+
+Each contributes 50 USDC. Under the [proposed pool distribution](#1-revised-pool-distribution), Alice's judge selects her proposal.
+
+| Transaction | Alice's balance change |
+|---|---:|
+| Alice's contribution | −50 USDC |
+| Winning proposal award (95%) | +95 USDC |
+| Judge compensation (2%) | +2 USDC |
+| **Net profit** | **+47 USDC** |
+
+Assuming Alice controls both payouts and can retain the proceeds, she earns **94% of Bob's contribution** before subscription and operating costs.
+
+Let $C$ represent the contribution per participant.
+
+$$
+\begin{aligned}
+\text{Pool} &= 2C \\
+\text{Award} &= 0.95(2C) \\
+\text{Judge fee} &= 0.02(2C) \\
+\text{Profit} &= 0.95(2C) + 0.02(2C) - C \\
+&= \boxed{0.94C}
+\end{aligned}
+$$
+
+### 2. Calculating expected profit
+
+| Variable | Description |
+|---|---|
+| $S$ | Judge subscription fee for 30 days |
+| $C$ | Contribution per participant |
+| $N$ | Number of fraudulent lobbies attempted in 30 days |
+| $P$ | Probability an attempted lobby attracts another contributor and successfully settles |
+| $K$ | Expected additional operating costs and losses over 30 days |
+
+The model assumes equal denominations, guaranteed manipulation of settled rounds and no other earnings. Expected profit over the subscription period is
+
+$$
+\boxed{E[\text{Profit}] = 0.94CNP - S - K}
+$$
+
+Setting expected profit to zero gives the break-even subscription fee.
+
+$$
+\boxed{S = 0.94CNP - K}
+$$
+
+We would want to charge more than this amount to make the modeled activity unprofitable.
+
+The [interactive break-even calculator](./judge-fee-break-even.html) compares an independent judge with an operator who controls both the judge and the winning contributor. It lets you vary the contribution, subscription fee, number of lobbies and settlement probability while holding $K$ at zero.
+
+### 3. The fundamental problem
+
+An honest judge earns 2% of the pool.
+
+A dishonest judge who also controls the winning contributor earns 47% of the pool after recovering their contribution.
+
+$$
+\frac{47\%}{2\%} = 23.5
+$$
+
+**A dishonest judge earns as much from one rigged round as an honest judge earns from 23.5 legitimate rounds of equal value.**
+
+This creates an unfortunate incentive. Increasing the subscription fee could disproportionately discourage honest judges.
+
+Once the subscription has been paid, the marginal subscription cost of rigging another round is zero.
+
+If there is no upper bound on the number or aggregate value of rounds a judge can adjudicate, no finite subscription fee can guarantee that manipulation is unprofitable.
+
+### 4. What I would change
+
+I would address this through several complementary mechanisms.
+
+#### A. Randomized judge selection
+
+This is the most important improvement I would make to our current architecture.
+
+Currently, a contributor can select a ruleset that specifies a particular judge. That gives the lobby creator considerable influence over who adjudicates the round.
+
+Contributors could select judging criteria and agree on an eligible pool of judges. The platform would randomly select the judge after both contributors have committed to the pairing.
+
+A similar approach is used in decentralized dispute resolution systems such as [Kleros](https://docs.kleros.io/concepts/sortition).
+
+We would also need to prevent contributors from repeatedly abandoning unfavorable assignments until they receive their preferred judge.
+
+#### B. Judge adjudication limits
+
+Each judge could have a maximum aggregate pool value they are permitted to adjudicate during a subscription period.
+
+These limits could increase as the judge establishes a credible history.
+
+This gives us an upper bound on the financial exposure associated with each judge identity.
+
+#### C. A refundable security deposit
+
+A judge could be required to maintain a security deposit in addition to their subscription.
+
+The deposit would provide an economic consequence for objectively demonstrable misconduct, subject to a well-defined dispute and appeals process.
+
+This requires careful design because biased judgments can be difficult to prove.
+
+#### D. Historical reputation
+
+Track relationships between judges and contributors, including the following patterns and events.
+
+- Repeated judgments involving the same contributors.
+- Unusual winner-selection patterns.
+- Concentration of awards among related identities.
+- Abandoned assignments.
+- Disputed decisions.
+
+These signals could inform risk limits and investigations. They would need to account for legitimate repeat participation.
+
+### 5. The economic objective
+
+Ideally, we want both of these conditions to hold simultaneously.
+
+$$
+E[\text{Honest profit}] > 0
+$$
+
+$$
+E[\text{Dishonest profit}] < 0
+$$
+
+The subscription fee affects both participants equally. To achieve these two conditions, we need mechanisms that disproportionately reduce the expected returns from dishonest behavior.
+
+Randomized judge selection, enforceable exposure limits and meaningful consequences for proven misconduct can contribute to that objective.
+
+### Recommendation
+
+I would retain the proposed subscription model for now, but reconsider allowing contributors to explicitly select an individual judge.
+
+| Mechanism | Primary purpose |
+|---|---|
+| Subscription fee | Discourage spam and disposable identities |
+| Judge compensation | Incentivize legitimate participation |
+| Randomized selection | Reduce opportunities for collusion |
+| Adjudication limits | Bound financial exposure |
+| Security deposit | Provide consequences for proven misconduct |
+| Reputation | Establish historical credibility |
+
+**The most important mathematical variable to control is the probability that a bad actor can successfully adjudicate their own round.**
+
+If we can make that probability sufficiently low, we can maintain an affordable subscription fee for honest judges while making dishonest participation economically unattractive.

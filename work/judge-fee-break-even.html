@@ -1,0 +1,109 @@
+<section id="judge-fee-window" aria-labelledby="judge-window-title">
+  <style>
+    #judge-fee-window { display:grid; gap:1rem; min-width:0; }
+    #judge-fee-window > .judge-heading { padding-inline-end: 80px; }
+    #judge-fee-window .judge-summary:not([hidden]) { display: grid; gap:.4rem; min-width:0; overflow-wrap:anywhere; }
+  </style>
+  <div class="judge-heading">
+    <h3 id="judge-window-title">30-day break-even test</h3>
+    <div class="text-small text-muted">Equal contributions · USDC · 95% / 3% / 2%</div>
+  </div>
+  <div class="viz-controls">
+    <label class="form-label">Contribution per person
+      <select class="form-select" id="jw-seat">
+        <option value="5">5 USDC</option>
+        <option value="10">10 USDC</option>
+        <option value="25">25 USDC</option>
+        <option value="50">50 USDC</option>
+        <option value="100">100 USDC</option>
+        <option value="500">500 USDC</option>
+      </select>
+    </label>
+    <label class="form-label">Subscription in USDC
+      <input class="form-control" id="jw-cost" type="number" value="5" min="0" max="1000000" step="0.01">
+    </label>
+    <label class="form-label">Lobbies in 30 days
+      <input class="form-control" id="jw-count" type="number" value="10" min="0" max="1000000" step="1">
+    </label>
+    <label class="form-label">Chance each lobby settles
+      <output id="jw-percent" for="jw-rate" class="tabular-nums">20%</output>
+      <input class="form-range" id="jw-rate" type="range" value="20" min="0" max="100" step="1">
+    </label>
+  </div>
+  <div id="jw-error" role="alert" class="text-destructive" hidden></div>
+  <div id="jw-results" class="judge-summary" aria-live="polite" aria-atomic="true">
+    <div class="viz-row tabular-nums">
+      <span id="jw-rounds"></span>
+      <span id="jw-volume"></span>
+    </div>
+    <table class="table table-sm" aria-label="Judge economics for the same expected settled pool volume, in USDC">
+      <thead><tr><th scope="col">USDC</th><th scope="col" class="text-end">Independent judge</th><th scope="col" class="text-end">Judge controlling winner</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Gain per settled round</th><td class="text-end" id="jw-honest"></td><td class="text-end" id="jw-rigged"></td></tr>
+        <tr><th scope="row">Break-even subscription</th><td class="text-end" id="jw-honestFee"></td><td class="text-end" id="jw-riggedFee"></td></tr>
+        <tr><th scope="row">Expected net after fee</th><td class="text-end" id="jw-honestNet"></td><td class="text-end" id="jw-riggedNet"></td></tr>
+      </tbody>
+    </table>
+    <div class="text-small text-muted">Illustrative inputs · No other costs, penalties or earnings</div>
+  </div>
+  <script type="module">
+    const root = document.getElementById("judge-fee-window")
+    const el = key => root.querySelector("#jw-" + key)
+    const defaults = {seat:5,cost:5,count:10,rate:20}
+    const permitted = [5,10,25,50,100,500]
+    const valid = (key, value) => {
+      if (!Number.isFinite(value)) return false
+      if (key === "seat") return permitted.includes(value)
+      const input = el(key)
+      if (value < Number(input.min) || value > Number(input.max)) return false
+      return key === "cost" ? Math.abs(Math.round(value*100)-value*100) < 1e-6 : Number.isInteger(value)
+    }
+    const amount = new Intl.NumberFormat("en-US", {minimumFractionDigits:2,maximumFractionDigits:4})
+    const number = new Intl.NumberFormat("en-US", {maximumFractionDigits:2})
+    function draw(save) {
+      const settings = {}
+      el("percent").textContent = el("rate").value + "%"
+      for (const key of Object.keys(defaults)) {
+        const input = el(key)
+        const value = key === "seat" ? Number(input.value) : input.valueAsNumber
+        if (!valid(key,value) || !input.validity.valid) {
+          el("results").hidden = true
+          el("error").hidden = false
+          el("error").textContent = key === "count" ? "Enter a whole number of lobbies from 0 to 1,000,000." : "Enter a fee from 0 to 1,000,000 USDC with up to two decimal places."
+          return
+        }
+        settings[key] = value
+      }
+      el("results").hidden = false
+      el("error").hidden = true
+      const {seat,cost,count,rate} = settings
+      const expected = count*rate/100
+      const pool = 2*seat
+      el("rounds").textContent = "Expected rounds · " + number.format(expected)
+      el("volume").textContent = "Expected volume · " + amount.format(expected*pool) + " USDC"
+      for (const [key,percent] of [["honest",2],["rigged",47]]) {
+        const gross = pool*percent*count*rate
+        const net = gross - Math.round(cost*100)*100
+        el(key).textContent = amount.format(pool*percent/100)
+        el(key+"Fee").textContent = amount.format(gross/10000)
+        el(key+"Net").textContent = (net>0 ? "+" : "") + amount.format(net/10000)
+      }
+      if (save) window.openai?.setWidgetState?.({modelContent:{judgeFeeScenario:settings},privateContent:null}).catch(()=>{})
+    }
+    function restore(state) {
+      const saved = state?.modelContent?.judgeFeeScenario
+      for (const [key,fallback] of Object.entries(defaults)) {
+        const value = valid(key,saved?.[key]) ? saved[key] : fallback
+        const input = el(key)
+        if (key==="seat" || input.valueAsNumber!==value) input.value=String(value)
+      }
+      draw(false)
+    }
+    for (const key of Object.keys(defaults)) el(key).addEventListener("input",()=>draw(true))
+    window.addEventListener("openai:set_globals",event=>{
+      const globals = event.detail?.globals
+      if (globals && "widgetState" in globals) restore(globals.widgetState)
+    })
+    restore(window.openai?.widgetState)
+  </script>
+</section>
