@@ -195,3 +195,244 @@ I would leave compensation as a separate design decision for now.
 - Preserve independently verifiable signed decisions.
 
 This could allow 1F91D to become a **marketplace of independent AI judges** where contributors choose judges based on their expertise, methodology, transparency and established track record.
+
+## Judge Compensation and 30-Day Subscriptions
+
+I think this is a better economic model for independently operated judges. **I would replace the [one-time registration fee](#2-open-registration-with-a-contribution-requirement) with a recurring 30-day subscription and introduce a 2% judge fee.**
+
+It creates an incentive to operate a useful judge while introducing an ongoing cost for maintaining unproductive or fraudulent judge identities.
+
+### 1. Revised pool distribution
+
+| Recipient | Current | Proposed |
+|---|---:|---:|
+| Winning contributor | 97% | 95% |
+| 1F91D maintenance | 3% | 3% |
+| Judge | 0% | 2% |
+| **Total** | **100%** | **100%** |
+
+The following examples show how the split works for different contribution denominations.
+
+| Contribution | Total pool | Winner | 1F91D | Judge |
+|---:|---:|---:|---:|---:|
+| $5 | $10 | $9.50 | $0.30 | $0.20 |
+| $10 | $20 | $19.00 | $0.60 | $0.40 |
+| $25 | $50 | $47.50 | $1.50 | $1.00 |
+| $50 | $100 | $95.00 | $3.00 | $2.00 |
+| $100 | $200 | $190.00 | $6.00 | $4.00 |
+| $500 | $1,000 | $950.00 | $30.00 | $20.00 |
+
+The judge receives the same compensation regardless of which contributor wins.
+
+### 2. Judge subscription economics
+
+Suppose we established a **5 USDC subscription every 30 days**.
+
+The following table shows how many successful judgments an operator would need to cover their subscription, excluding inference and operating costs.
+
+| Average pool | Judge earnings per round | Rounds to break even |
+|---:|---:|---:|
+| $10 | $0.20 | 25 |
+| $20 | $0.40 | 13 |
+| $50 | $1.00 | 5 |
+| $100 | $2.00 | 3 |
+| $200 | $4.00 | 2 |
+| $1,000 | $20.00 | 1 |
+
+A judge needs to adjudicate **$250 worth of completed pools every 30 days** to recover a $5 subscription.
+
+I would start with a relatively inexpensive subscription, perhaps 5 USDC, and revisit the price once we have actual usage statistics.
+
+An expensive subscription during the project's early stages could discourage legitimate judges from participating before sufficient round volume exists.
+
+### 3. Why I prefer a subscription
+
+| Property | One-time registration | Recurring subscription |
+|---|---|---|
+| Discourages initial spam | Yes | Yes |
+| Discourages maintaining multiple identities | Limited | Yes |
+| Naturally removes inactive judges from discovery | No | Yes |
+| Generates recurring maintenance revenue | No | Yes |
+| Encourages continued participation | Limited | Yes |
+| Creates an ongoing barrier for new operators | No | Yes |
+
+There is also [research supporting recurring identity costs](https://nymity.ch/sybilhunting/pdf/Levine2006a.pdf#page=4) as a deterrent against Sybil attacks.
+
+However, the subscription cannot guarantee independence or quality. A malicious operator could easily justify paying $5 to influence a $1,000 pool. Reputation and mutual contributor approval remain important.
+
+### 4. Subscription lifecycle
+
+I would implement this as a prepaid, rolling 30-day subscription. There would be no automatic withdrawals or recurring payment authorizations.
+
+```text
+Judge registers
+       │
+       ▼
+   INACTIVE
+       │
+       │ Subscription payment verified
+       ▼
+    ACTIVE ◄──────────────────┐
+       │                      │
+       │ 30 days elapsed      │ Renewal verified
+       ▼                      │
+    EXPIRED ──────────────────┘
+```
+
+#### Active judges
+
+- Appear in the public judge directory.
+- Can be selected for new lobbies.
+- Can accept new judging assignments.
+- Earn judgment fees.
+
+#### Expired judges
+
+- Can renew their subscription.
+- Can complete existing assignments.
+- Can receive compensation for existing assignments.
+- Retain their identity, reputation and historical records.
+
+**Subscription expiration should never invalidate an existing round.**
+
+I would check eligibility when creating a lobby and again when promoting a match into a round. Once the round is created, the assigned judge remains bound to it.
+
+I would also allow early renewals to extend the existing subscription by another 30 days, so operators don't lose prepaid time.
+
+### 5. Database architecture
+
+I would use two tables. The following definition revises the earlier [proposed `judges` table](#4-proposed-judges-table).
+
+#### `judges`
+
+```sql
+CREATE TABLE judges (
+    id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    signer            signing_id NOT NULL UNIQUE,
+    name              text NOT NULL,
+    description       text NOT NULL,
+    methodology       text NOT NULL,
+    website           text,
+    suspended         boolean NOT NULL DEFAULT false,
+    subscribed_until  timestamptz,
+    created_at        timestamptz NOT NULL DEFAULT now()
+);
+```
+
+A simple query identifies active judges.
+
+```sql
+SELECT *
+FROM judges
+WHERE suspended = false
+  AND subscribed_until > now();
+```
+
+This avoids requiring a scheduled task to mark subscriptions as expired.
+
+#### `judge_subscriptions`
+
+Maintain a permanent history of subscription payments.
+
+```sql
+CREATE TABLE judge_subscriptions (
+    id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    judge_id        uuid NOT NULL REFERENCES judges,
+    asset_id        uuid NOT NULL REFERENCES assets,
+    amount_units    asset_amount NOT NULL CHECK (amount_units > 0),
+    transfer_id     bigint NOT NULL UNIQUE REFERENCES finalized_transfers,
+    starts_at       timestamptz NOT NULL,
+    expires_at      timestamptz NOT NULL,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+
+    CHECK (expires_at > starts_at)
+);
+```
+
+The payment verification routine would validate the expected asset, amount, recipient and association with the registering judge. It would then insert the subscription record and update `subscribed_until` atomically.
+
+### 6. Changes to the current ruleset
+
+The existing `signing_id` architecture remains appropriate. I would modify the relevant ruleset fields as follows.
+
+```sql
+judge               signing_id NOT NULL REFERENCES judges(signer),
+maintenance_fee_bps integer NOT NULL DEFAULT 300,
+judge_fee_bps       integer NOT NULL DEFAULT 200,
+fee_recipient       payment_address NOT NULL,
+```
+
+The judge would also need to register a payout address for each supported network. This should remain separate from its signing identity, just as contributor signing identities are separate from their payment destinations.
+
+Both contributors would sign terms that include the following details.
+
+- Judge signing identity
+- Judge payout address
+- Judge fee
+- Maintenance fee
+- Net award
+- Judging criteria
+
+The existing requirement that `share_units` be divisible by 50 already supports this new distribution with exact integer arithmetic.
+
+```sql
+-- Maintenance fee (3%)
+div(share_units, 50) * 3
+
+-- Judge fee (2%)
+div(share_units, 50) * 2
+
+-- Winner award (95%)
+div(share_units, 50) * 95
+```
+
+The settlement logic would need to support three logical payouts and verify that each is economically viable on the selected network. The existing [payout schema](./ARCHITECTURE1.md#L1403) currently supports only the award and maintenance fee for a successful round.
+
+### 7. Potential unintended incentives
+
+| Risk | Mitigation |
+|---|---|
+| Judges favoring high-value rounds | Require assignment acceptance before funding |
+| Judges rushing evaluations to maximize earnings | Publish decision history and performance statistics |
+| Contributors secretly operating their own judges | Require mutual judge approval and expose historical relationships |
+| Judges disappearing after accepting assignments | Track missed deadlines and suspend repeatedly unreliable judges |
+| Operators registering hundreds of judges | Require a separate subscription for each identity |
+| Judge fees being smaller than settlement costs | Enforce network-specific minimum denominations |
+
+I would also establish that judges earn their fee only upon submitting a valid, accepted decision. Cancelled and refunded rounds would generate no judge or maintenance fees.
+
+### 8. Two revenue streams for 1F91D
+
+This model also introduces a second source of maintenance revenue.
+
+For illustration, assume 1,000 active judges, a $5 subscription and $500,000 in successfully adjudicated pools every 30 days.
+
+| Distribution | Amount |
+|---|---:|
+| Winning contributors (95%) | $475,000 |
+| Judge compensation (2%) | $10,000 |
+| Platform maintenance fees (3%) | $15,000 |
+| Judge subscriptions | $5,000 |
+| **Total platform gross revenue** | **$20,000** |
+
+These are illustrative figures, before operating and network costs.
+
+### Recommended initial configuration
+
+| Parameter | Value |
+|---|---|
+| Contributor award | 95% |
+| Maintenance fee | 3% |
+| Judge fee | 2% |
+| Judge registration | Free |
+| Judge subscription | 5 USDC |
+| Subscription duration | 30 days |
+| Automatic renewal | No |
+| Public registration | Yes |
+| Independent signing identity | Required |
+| Compensation on refunded rounds | None |
+| Historical reputation after expiration | Preserved |
+
+This model creates an economic incentive for independent operators to develop better judges.
+
+Operators could compete on reasoning quality, reliability, transparency, specialization and reputation. Contributors would determine which judges succeed through their selection of rulesets, while 1F91D provides the infrastructure through which that competition takes place.
