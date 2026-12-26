@@ -54,6 +54,7 @@ define small interfaces where the caller needs them. Keep provider SDK types,
 HTTP status codes, and database driver errors out of domain contracts. Avoid
 mutable package globals and catch-all packages such as `utils` and `models`.
 See [Dependency injection and hexagonal architecture](#dependency-injection-and-hexagonal-architecture)
+and [Service factories and dependency injection](#service-factories-and-dependency-injection)
 for examples and guidance on where to use these patterns.
 
 ## Errors, cancellation, and logging
@@ -430,3 +431,195 @@ lookup can remain a straightforward Go function and SQL query.
 
 That balance should give us a maintainable system that is easy to extend
 without making everyday development unnecessarily cumbersome.
+
+## Service factories and dependency injection
+
+A **factory with preconfigured dependencies** complements dependency
+injection. It lets us supply dependencies once and reuse that configuration
+whenever we need a new service.
+
+### 1. Constructor injection
+
+With our current example, whenever we create a payment service, we supply
+its dependencies.
+
+```go
+service := payment.NewService(provider, network, store)
+```
+
+If we need to construct services in several places, we could end up
+repeating that wiring.
+
+### 2. Factory pattern
+
+We could encapsulate those dependencies inside a factory.
+
+```go
+type Factory struct {
+	provider Provider
+	network  Network
+	store    Store
+}
+
+func NewFactory(provider Provider, network Network, store Store) *Factory {
+	return &Factory{
+		provider: provider,
+		network:  network,
+		store:    store,
+	}
+}
+
+func (f *Factory) NewService() *Service {
+	return &Service{
+		provider: f.provider,
+		network:  f.network,
+		store:    f.store,
+	}
+}
+```
+
+We initialize the factory once during application startup.
+
+```go
+factory := payment.NewFactory(provider, network, store)
+```
+
+Then creating services becomes straightforward.
+
+```go
+service := factory.NewService()
+```
+
+The caller doesn't need to know how to construct the service or manage its
+dependencies.
+
+### 3. A payment factory for each round's assigned route
+
+Our payment architecture supports multiple networks and multiple providers.
+This is where factories become especially valuable.
+
+In this variation, we initialize the payment factory with registries of
+all our available adapters.
+
+```go
+type Factory struct {
+	providers ProviderRegistry
+	networks  NetworkRegistry
+	store     Store
+}
+```
+
+The factory can construct a service based on the payment route already
+assigned to a round. In this example, `round.ProviderID` and `round.NetworkID`
+come from the [pinned route](ARCHITECTURE1.md#selecting-and-pinning-a-provider).
+
+```go
+func (f *Factory) ForRound(round Round) (*Service, error) {
+	provider, err := f.providers.Get(round.ProviderID)
+	if err != nil {
+		return nil, err
+	}
+
+	network, err := f.networks.Get(round.NetworkID)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Service{
+		provider: provider,
+		network:  network,
+		store:    f.store,
+	}, nil
+}
+```
+
+The caller can then request a service and settle the round.
+
+```go
+service, err := factory.ForRound(round)
+if err != nil {
+	return err
+}
+
+return service.Settle(ctx, round)
+```
+
+The factory resolves the appropriate implementations while respecting the
+round's previously pinned provider and network.
+
+```text
+                Payment Factory
+                       │
+          ┌────────────┼────────────┐
+          │            │            │
+       Round A      Round B      Round C
+          │            │            │
+       Ethereum      Bitcoin       Solana
+       Circle        BitGo         Fireblocks
+          │            │            │
+       Service       Service       Service
+```
+
+The settlement logic remains consistent across all three.
+
+### 4. Factories versus shared services
+
+If a service is stateless and its dependencies are always identical, we can
+construct it once during startup and share it across requests, provided its
+dependencies are concurrency-safe.
+
+I would choose between these approaches based on the service's lifecycle.
+
+| Service | Recommended approach |
+| --- | --- |
+| Authentication | Shared service |
+| Proposal management | Shared service |
+| Lobby management | Shared service |
+| Matchmaking | Shared service |
+| Payment processing | Factory |
+| Blockchain network adapters | Registry and factory |
+| Wallet providers | Registry and factory |
+| Signature verifiers | Registry or factory |
+| Transaction-scoped repositories | Factory |
+
+### 5. Directory structure
+
+```text
+internal/
+├── app/
+│   └── app.go
+├── proposal/
+│   └── service.go
+├── lobby/
+│   └── service.go
+├── match/
+│   └── service.go
+└── payment/
+    ├── factory.go
+    ├── service.go
+    ├── provider.go
+    ├── network.go
+    ├── registry.go
+    ├── networks/
+    └── providers/
+```
+
+I would avoid creating a universal factory that knows how to construct
+every service in the application. That can gradually become a service
+locator and obscure dependencies.
+
+Each domain should own its factories.
+
+### 6. Coding principles
+
+- **Constructors** initialize objects with explicit dependencies.
+- **Factories** encapsulate repeated or conditional object construction.
+- **Registries** hold available implementations indexed by identifier.
+- **Shared services** handle stateless business operations.
+- **Application startup** assembles and injects the dependencies.
+- **Business logic** remains independent of implementation selection
+  wherever possible.
+
+I recommend including the factory pattern in our architectural toolbox.
+Given our multi-network, multi-provider design, I expect it to become one
+of the more useful patterns in the project.
