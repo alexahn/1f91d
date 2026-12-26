@@ -138,6 +138,9 @@ for every participating query.
 
 ## Tests
 
+See [Transactional test isolation and service factories](#transactional-test-isolation-and-service-factories)
+for the rollback policy and examples of database integration tests.
+
 Keep unit tests beside the code in `*_test.go`. Name the behavior under test,
 for example `TestEndorse_RetryReturnsSameRound`. Prefer table-driven subtests
 for boundary cases. Every bug fix should include a regression test.
@@ -434,6 +437,10 @@ without making everyday development unnecessarily cumbersome.
 
 ## Service factories and dependency injection
 
+This section describes the earlier proposal to choose between factories and
+shared services by domain. For the revised recommendation, see
+[A consistent dependency injection convention across domains](#a-consistent-dependency-injection-convention-across-domains).
+
 A **factory with preconfigured dependencies** complements dependency
 injection. It lets us supply dependencies once and reuse that configuration
 whenever we need a new service.
@@ -623,3 +630,561 @@ Each domain should own its factories.
 I recommend including the factory pattern in our architectural toolbox.
 Given our multi-network, multi-provider design, I expect it to become one
 of the more useful patterns in the project.
+
+## A consistent dependency injection convention across domains
+
+Consistency is particularly valuable in a project like 1F91D, where we
+expect to have many domains, services, and external integrations.
+
+My previous recommendation optimized each service individually. We also
+need to consider how easy the entire codebase will be to understand and
+maintain.
+
+If developers constantly have to decide between `NewService()`,
+`factory.NewService()`, `factory.ForRound()`, and an existing shared service,
+we have introduced unnecessary cognitive overhead.
+
+### 1. A consistent factory pattern
+
+We could establish a convention where every domain that provides services
+exposes a factory.
+
+```go
+type Factory struct {
+	store Store
+}
+
+func NewFactory(store Store) *Factory {
+	return &Factory{
+		store: store,
+	}
+}
+
+func (f *Factory) NewService() *Service {
+	return &Service{
+		store: f.store,
+	}
+}
+```
+
+Every domain follows the same convention.
+
+```go
+proposalFactory := proposal.NewFactory(store)
+lobbyFactory := lobby.NewFactory(store)
+matchFactory := match.NewFactory(store)
+paymentFactory := payment.NewFactory(store, providers, networks)
+```
+
+Wherever we need a service, the experience is predictable.
+
+```go
+proposalService := proposalFactory.NewService()
+lobbyService := lobbyFactory.NewService()
+matchService := matchFactory.NewService()
+paymentService := paymentFactory.NewService()
+```
+
+Dependencies are configured once during application initialization.
+
+### 2. Consistent directory structure
+
+Every service-oriented domain could follow the same organizational convention.
+
+```text
+internal/
+├── proposal/
+│   ├── factory.go
+│   ├── service.go
+│   ├── repository.go
+│   └── postgres.go
+├── lobby/
+│   ├── factory.go
+│   ├── service.go
+│   ├── repository.go
+│   └── postgres.go
+├── match/
+│   ├── factory.go
+│   ├── service.go
+│   ├── repository.go
+│   └── postgres.go
+└── payment/
+    ├── factory.go
+    ├── service.go
+    ├── repository.go
+    ├── postgres.go
+    ├── networks/
+    └── providers/
+```
+
+Once you understand one domain, you have a good idea of how every other
+domain works.
+
+### 3. The tradeoff
+
+There are two consistent approaches worth considering.
+
+| Consideration | Universal constructors | Universal factories |
+| --- | --- | --- |
+| Consistency | Excellent | Excellent |
+| Boilerplate | Minimal | Moderate |
+| Dependency visibility | Excellent | Excellent with explicit factory dependencies |
+| Repeated construction | Requires supplying dependencies | Convenient |
+| Conditional construction | Requires additional logic | Naturally supported |
+| Transaction-scoped construction | Requires explicit wiring | Convenient |
+| Testing | Straightforward | Straightforward |
+| Learning curve | Very low | Low |
+
+The strongest argument for universal factories is that they establish a
+consistent place for construction logic to evolve.
+
+The strongest argument for universal constructors is that most stateless
+services only need to be constructed once during application startup.
+
+### 4. Revised recommendation
+
+I recommend **one dependency injection convention across all domains**.
+I favor constructor injection as the default for 1F91D.
+
+We can eliminate repeated dependency wiring by constructing services once
+during startup and injecting those services wherever needed.
+
+```go
+proposalService := proposal.NewService(store)
+lobbyService := lobby.NewService(store)
+matchService := match.NewService(store)
+paymentService := payment.NewService(store, providers, networks)
+```
+
+Even the payment service can resolve its network and provider internally
+through its injected registries. It doesn't need to be reconstructed for
+every round.
+
+That gives us a single convention across the entire application.
+
+If we expect frequent creation of short-lived, transaction-scoped services,
+I would favor the universal factory approach.
+
+**I would make consistency a first-class architectural principle for 1F91D.**
+A developer should be able to move between any two domains and immediately
+understand how dependencies are supplied, how services are created, and
+where business logic belongs.
+
+## Shared services and transaction-scoped repositories
+
+For 1F91D, I anticipate **moderate conditional construction, extensive
+transaction-scoped operations, and relatively little transaction-scoped
+service construction**.
+
+That distinction influences which pattern I would recommend.
+
+### 1. Conditional construction
+
+Most of our services will have predictable dependencies. The exceptions
+primarily involve external integrations.
+
+| Domain | Conditional construction | Reason |
+| --- | --- | --- |
+| Authentication | Low | Stable authentication infrastructure |
+| Identity | Low | Consistent identity management |
+| Signature verification | High | Different signing schemes |
+| Proposal | Very low | Consistent business rules |
+| Lobby | Very low | Consistent lifecycle |
+| Matchmaking | Low | Potential matching strategies |
+| Round | Low | Consistent state machine |
+| Payment | High | Multiple networks and providers |
+| Judgment | Moderate | Potential judging implementations |
+| Reporting | Very low | Consistent reporting workflow |
+| PostgreSQL | Very low | Shared database infrastructure |
+| Telemetry | Very low | Configured at startup |
+
+Even within payments, we can initialize adapters at startup and select an
+existing implementation at runtime.
+
+```go
+provider, err := providers.Get(round.ProviderID)
+if err != nil {
+	return err
+}
+
+network, err := networks.Get(round.NetworkID)
+if err != nil {
+	return err
+}
+```
+
+This is a natural use of the **registry pattern**. We don't necessarily
+need to construct a new payment service for every round.
+
+### 2. Transaction-scoped construction
+
+Our architecture relies heavily on transactional consistency. Nearly every
+significant business operation will involve a database transaction.
+
+| Operation | Transaction required | Multiple domains involved |
+| --- | --- | --- |
+| Publish proposal | Yes | Yes |
+| Create lobby | Yes | Yes |
+| Join lobby | Yes | Yes |
+| Leave lobby | Yes | Yes |
+| Endorse proposal | Yes | Yes |
+| Create round | Yes | Yes |
+| Authorize payment | Yes | Yes |
+| Record deposit | Yes | Yes |
+| Submit judgment | Yes | Yes |
+| Initiate settlement | Yes | Yes |
+| Process refund | Yes | Yes |
+| Confirm payout | Yes | Yes |
+| Browse proposals | Generally no explicit transaction | No |
+| Retrieve lobby | Generally no explicit transaction | No |
+
+Consider what happens when the second participant endorses a proposal.
+We need to [commit these changes together](ARCHITECTURE1.md#creating-a-round-and-opening-collection).
+
+1. Record the endorsement.
+2. Close the match.
+3. Close the lobby.
+4. End both memberships.
+5. Select and pin a payment provider.
+6. Create the round.
+7. Queue wallet provisioning.
+8. Record the corresponding events and command receipt.
+
+All of these operations must share the same database transaction.
+This is a compelling use case for a **transaction-scoped factory**.
+
+### 3. What a transaction-scoped factory might look like
+
+We could initialize our dependencies once when the application starts.
+
+```go
+factory := app.NewFactory(db, providers, networks)
+```
+
+Then we could construct transaction-scoped services whenever we execute a
+business command.
+
+```go
+return factory.WithTransaction(ctx, func(s *Services) error {
+	if err := s.Match.Endorse(ctx, endorsement); err != nil {
+		return err
+	}
+
+	if err := s.Lobby.Close(ctx, lobbyID); err != nil {
+		return err
+	}
+
+	return s.Round.Create(ctx, matchID)
+})
+```
+
+This is a simplified illustration of the promotion transaction.
+The factory would be responsible for the following steps.
+
+- Begin the transaction.
+- Construct repositories using the same transaction.
+- Supply those repositories to the services.
+- Commit on success.
+- Roll back on failure.
+- Return transaction errors to the caller.
+
+The application command would remain responsible for business rules,
+locking order, idempotency, and coordinating the complete transition.
+
+External provider calls would still happen after the transaction commits.
+
+### 4. Shared services with transaction-scoped repositories
+
+We could keep services long-lived and pass transaction-scoped repositories
+into their operations.
+
+```go
+return db.WithTransaction(ctx, func(tx *Repositories) error {
+	if err := matchService.Endorse(ctx, tx, endorsement); err != nil {
+		return err
+	}
+
+	if err := lobbyService.Close(ctx, tx, lobbyID); err != nil {
+		return err
+	}
+
+	return roundService.Create(ctx, tx, matchID)
+})
+```
+
+This preserves explicit transaction ownership while allowing services to
+remain stateless. Both approaches are viable.
+
+### 5. How the approaches compare for 1F91D
+
+| Consideration | Shared services | Transaction-scoped service factories |
+| --- | --- | --- |
+| Dependency injection consistency | High | High |
+| Transaction visibility | Explicit in method calls | Explicit at construction |
+| Repeated transaction arguments | More | Fewer |
+| Construction boilerplate | Less | More |
+| Accidental use of the wrong database connection | Requires discipline | Easier to prevent by construction |
+| Cross-domain coordination | Good | Very good |
+| Service lifecycle simplicity | Excellent | Good |
+
+### 6. Recommendation
+
+The [revised recommendation for 1F91D](#7-revised-recommendation-for-1f91d)
+below takes automatic test rollback into account.
+
+Given how frequently 1F91D will use transactions, I recommend three
+mechanisms.
+
+| Pattern | Responsibility |
+| --- | --- |
+| **Dependency injection** | Supply long-lived infrastructure dependencies at startup. |
+| **Registry** | Resolve network, provider, and signature implementations. |
+| **Transaction factory** | Construct repositories bound to a single database transaction. |
+
+I would start with **shared services and transaction-scoped repository
+factories**. If we find ourselves repeatedly passing transaction dependencies
+through multiple layers, we have a strong justification for adopting
+transaction-scoped service factories throughout the application.
+
+**The most compelling reason to adopt factories in 1F91D is transactional
+consistency.** Our financial architecture makes accidentally executing a
+database operation outside its intended transaction a particularly
+consequential mistake. A well-designed factory can make that mistake
+significantly harder to commit.
+
+## Transactional test isolation and service factories
+
+I recommend **transactional test isolation** as the default strategy for
+our database integration tests. This is a particularly good argument for
+transaction-scoped dependency injection.
+
+### 1. How transactional test isolation works
+
+Every transactional integration test gets its own database transaction.
+
+```text
+Begin transaction
+    │
+    ├── Create test data
+    ├── Execute business logic
+    ├── Query resulting database state
+    ├── Assert expected results
+    │
+    └── Roll back transaction
+         ├── Test passed
+         └── Test failed
+```
+
+PostgreSQL allows a transaction to see its own uncommitted changes. This
+means we can perform real database operations, exercise constraints and
+triggers, and verify the results before discarding the changes.
+[PostgreSQL transaction isolation](https://www.postgresql.org/docs/15/transaction-iso.html)
+
+This gives us several advantages.
+
+- Tests can use real PostgreSQL.
+- Tests can create their own fixtures.
+- Tests require very little cleanup code.
+- Failed tests don't leave their transactional changes behind.
+- Tests can be run repeatedly without rebuilding the database.
+
+### 2. What our tests should look like
+
+Ideally, writing a test should be this simple.
+
+```go
+func TestCreateProposal(t *testing.T) {
+	services := testutil.NewServices(t)
+	ctx := t.Context()
+
+	proposal, err := services.Proposal.Create(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := services.Proposal.Get(ctx, proposal.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if result.Title != input.Title {
+		t.Errorf("got %q, want %q", result.Title, input.Title)
+	}
+}
+```
+
+The developer writing the test doesn't need to think about opening a
+transaction, constructing repositories, injecting dependencies, committing
+or rolling back, or deleting test data. The testing infrastructure handles
+all of that.
+
+### 3. Implementing automatic rollback
+
+Go provides [`t.Cleanup()`](https://pkg.go.dev/testing#T.Cleanup) for this
+purpose. It registers a function that runs when the test and its subtests
+finish, including when a test calls `t.Fatal()`.
+
+Using `database/sql`, our test helper could look something like this.
+
+```go
+func NewServices(t *testing.T) *app.Services {
+	t.Helper()
+
+	tx, err := testDB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := tx.Rollback(); err != nil {
+			t.Errorf("rollback test transaction: %v", err)
+		}
+	})
+
+	return factory.NewServices(tx)
+}
+```
+
+Every invocation constructs a new collection of services whose repositories
+share the same transaction.
+
+```text
+                  Test
+                    │
+             NewServices(t)
+                    │
+             Begin transaction
+                    │
+                 Factory
+                    │
+       ┌────────────┼────────────┐
+       │            │            │
+    Proposal      Lobby        Match
+    Service       Service      Service
+       │            │            │
+       └────────────┼────────────┘
+                    │
+             Shared transaction
+                    │
+               PostgreSQL
+                    │
+               t.Cleanup()
+                    │
+                 Rollback
+```
+
+Application services must never independently commit the transaction or
+bypass it by accessing the connection pool directly.
+[Go transaction guidance](https://go.dev/doc/database/execute-transactions)
+
+### 4. Using the same factory in production and testing
+
+We can use exactly the same service construction logic in production and
+testing.
+
+#### Production
+
+```go
+return factory.WithTransaction(ctx, func(s *Services) error {
+	_, err := s.Proposal.Create(ctx, input)
+	return err
+})
+```
+
+#### Testing
+
+```go
+func TestCreateProposal(t *testing.T) {
+	s := testutil.NewServices(t)
+
+	_, err := s.Proposal.Create(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+```
+
+These examples illustrate the construction pattern with a simplified
+service API.
+
+| Responsibility | Production | Testing |
+| --- | --- | --- |
+| Begin transaction | Transaction manager | Test helper |
+| Construct services | Factory | Same factory |
+| Construct repositories | Factory | Same factory |
+| Execute business logic | Same implementation | Same implementation |
+| Success | Commit | Rollback |
+| Failure | Rollback | Rollback |
+
+No production service needs to know whether it's running inside a test.
+
+### 5. Which architecture is easier to test?
+
+| Consideration | Shared services | Transaction-scoped service factories |
+| --- | --- | --- |
+| Unit testing | Excellent | Excellent |
+| Integration testing | Good | Excellent |
+| Automatic rollback | Easy with injected repositories | Easy |
+| Test fixture construction | Good | Excellent |
+| Cross-domain testing | Good | Excellent |
+| Transaction isolation by construction | Requires explicit discipline | Strong |
+| Test readability | Good | Excellent |
+| Implementation complexity | Lower | Slightly higher |
+
+Both approaches support transactional test isolation. **I favor
+transaction-scoped service factories for this testing experience.** They
+allow us to create an entire transaction-bound application environment
+with a single function call.
+
+### 6. Some tests will still need to commit
+
+Our architecture places considerable emphasis on concurrency, race
+conditions, and financial consistency. Some of those behaviors require
+multiple independent transactions observing committed state.
+
+I would establish three categories of tests.
+
+| Test category | Database | Commit policy |
+| --- | --- | --- |
+| Unit tests | None | None |
+| Transactional integration tests | Real PostgreSQL | Always roll back |
+| Concurrency and lifecycle tests | Isolated PostgreSQL | Commit when required |
+
+Examples of tests that will need real commits include the following.
+
+- Two agents simultaneously attempting to join the last available seat.
+- Both contributors endorsing at the same time.
+- A cancellation racing against the second authorization.
+- A background worker processing a newly committed payment request.
+- An application restarting after a successful transaction.
+- A client retrying a command after losing the original response.
+
+These tests should run against isolated test databases with explicit
+cleanup.
+
+Database rollback cannot undo external API calls or blockchain transfers.
+Our fixture providers will be essential here.
+
+### 7. Revised recommendation for 1F91D
+
+The requirement for automatic rollback changes how I weigh the
+alternatives. I now favor a **consistent transaction-scoped service factory
+pattern** for our transactional business domains.
+
+I would establish the following standards.
+
+1. Initialize long-lived infrastructure dependencies once during application startup.
+2. Use factories to construct transaction-scoped services and repositories.
+3. Keep transaction ownership outside individual business services.
+4. Ensure all repositories participating in a command share the same transaction.
+5. Provide a standard `testutil.NewServices(t)` helper.
+6. Automatically roll back transactional integration tests regardless of their outcome.
+7. Reserve committed database tests for behavior that requires committed state.
+8. Use the same service factories in production and testing.
+
+The additional construction boilerplate seems worthwhile given how central
+PostgreSQL transactions are to this project.
+
+**I would make writing an isolated integration test as easy as writing a
+unit test.** If our architecture accomplishes that, developers will be much
+more inclined to test actual database behavior throughout development.
