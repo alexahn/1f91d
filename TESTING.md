@@ -413,6 +413,9 @@ the real application scheduler and interact exclusively through the HTTP
 API. Those would verify the scheduling and application wiring that
 manually invoked workers cannot cover.
 
+See [Running the full application and workers in end-to-end tests](#running-the-full-application-and-workers-in-end-to-end-tests)
+for startup, shutdown, and recovery examples.
+
 ## 10. My recommendation
 
 I would make the following architectural decisions before implementing
@@ -436,3 +439,601 @@ automated test that progresses from wallet provisioning through confirmed
 payout to be one of the first major implementation milestones. It would
 give us confidence that the entire architecture works together before we
 integrate a single real payment provider.
+
+## Running the full application and workers in end-to-end tests
+
+I would design 1F91D so that **every end-to-end test can start its own
+fully functioning application instance, including the HTTP server, database,
+scheduler, and background workers.**
+
+Go is particularly well suited to this because we can run the entire
+application inside the test process using goroutines.
+
+We could even start multiple application instances within a single test
+to verify distributed concurrency and recovery behavior.
+
+### 1. What an end-to-end test would look like
+
+Ideally, I would like us to be able to write something like this.
+
+```go
+func TestEndToEndSettlement(t *testing.T) {
+	env := testutil.StartApplication(t)
+
+	alice := env.NewClient()
+	bob := env.NewClient()
+	judge := env.NewJudge()
+
+	proposalA := alice.PublishProposal()
+	proposalB := bob.PublishProposal()
+
+	lobby := alice.CreateLobby(proposalA)
+	match := bob.JoinLobby(lobby, proposalB)
+
+	alice.Endorse(match)
+	round := bob.Endorse(match)
+
+	alice.SubmitPaymentPreferences(round)
+	bob.SubmitPaymentPreferences(round)
+
+	alice.WaitForRoundState(t, round.ID, "AUTHORIZING")
+
+	alice.Authorize(round)
+	bob.Authorize(round)
+
+	alice.WaitForRoundState(t, round.ID, "COLLECTING")
+
+	env.Network.Deposit(round, alice, 2_500_000)
+	env.Network.Deposit(round, bob, 2_500_000)
+
+	alice.WaitForRoundState(t, round.ID, "FUNDED")
+
+	judge.StartJudging(round)
+	judge.Decide(round, alice)
+
+	alice.WaitForRoundState(t, round.ID, "COMPLETED")
+
+	env.Network.AssertAward(alice, 4_850_000)
+	env.Network.AssertPlatformFee(150_000)
+}
+```
+
+This is an illustrative API for the testing infrastructure we would build.
+The simulated network would automatically finalize eligible transfers in
+this scenario.
+
+Notice that the test never explicitly executes a worker.
+
+The workers are already running in the background, discovering pending
+work and transitioning the round through its lifecycle, exactly as they
+would in production.
+
+Every client operation goes through a real HTTP request.
+
+### 2. Architecture of an end-to-end test
+
+```text
+                 TestEndToEndSettlement
+                          │
+                StartApplication(t)
+                          │
+       ┌──────────────────┴──────────────────┐
+       │                                     │
+    Test clients                    Simulated external
+                                         systems
+    ├── Alice                           ├── Provider
+    ├── Bob                             └── Blockchain
+    └── Judge                                │
+       │                                     │
+       │ HTTP                                │
+       ▼                                     ▼
+┌──────────────────────────────────────────────────┐
+│                 1F91D Application                │
+│                                                  │
+│   HTTP Server               Background Workers   │
+│       │                         │                │
+│       │                     ├── Provisioning     │
+│       │                     ├── Deposits         │
+│       │                     ├── Settlement       │
+│       │                     ├── Reconciliation   │
+│       │                     └── Expiration       │
+│       │                         │                │
+│       └────────────┬────────────┘                │
+│                    │                             │
+│             Business Services                    │
+│                    │                             │
+│             Transaction Factory                  │
+│                    │                             │
+└────────────────────┼─────────────────────────────┘
+                     │
+               PostgreSQL
+             (isolated database)
+```
+
+The testing environment controls the application lifecycle and its external
+dependencies.
+
+The application remains responsible for executing all business operations.
+
+### 3. Make the application programmatically startable
+
+This is an important architectural decision I would make early.
+
+Our `main.go` should be extremely small. The application itself should be
+constructed and started through an ordinary Go package.
+
+```text
+cmd/
+└── 1f91d/
+    └── main.go
+
+internal/
+└── app/
+    ├── app.go
+    ├── config.go
+    ├── server.go
+    ├── workers.go
+    └── shutdown.go
+```
+
+The application might expose an interface like this.
+
+```go
+type Application struct {
+	server  *http.Server
+	workers *worker.Scheduler
+	db      *sql.DB
+}
+```
+
+With the following methods.
+
+```go
+func New(cfg Config, deps Dependencies) (*Application, error)
+
+func (a *Application) Run(
+	ctx context.Context,
+	listener net.Listener,
+) error
+
+func (a *Application) Shutdown(ctx context.Context) error
+```
+
+Both production and testing would use this same application package.
+
+#### Production
+
+```go
+application, err := app.New(cfg, deps)
+if err != nil {
+	return err
+}
+
+return application.Run(ctx, listener)
+```
+
+#### Testing
+
+```go
+application, err := app.New(testConfig, testDeps)
+if err != nil {
+	t.Fatal(err)
+}
+
+errCh := make(chan error, 1)
+
+go func() {
+	errCh <- application.Run(t.Context(), listener)
+}()
+```
+
+The test environment would handle readiness checks, error monitoring, and
+graceful shutdown.
+
+This means we have a single application implementation that can be started
+from multiple entry points.
+
+### 4. Each test gets its own application instance
+
+Go supports dynamically allocating available TCP ports.
+
+```go
+listener, err := net.Listen("tcp", "127.0.0.1:0")
+```
+
+The operating system assigns an available port automatically.
+[Go networking documentation](https://pkg.go.dev/net#Listen)
+
+This allows multiple integration tests to run simultaneously without port
+conflicts.
+
+```text
+Test A
+├── Application     localhost:51001
+├── Workers         Instance A
+├── Database        test_a
+└── Provider        Fixture A
+
+Test B
+├── Application     localhost:51002
+├── Workers         Instance B
+├── Database        test_b
+└── Provider        Fixture B
+
+Test C
+├── Application     localhost:51003
+├── Workers         Instance C
+├── Database        test_c
+└── Provider        Fixture C
+```
+
+We could eventually run these tests in parallel using `t.Parallel()`,
+subject to available database connections and system resources.
+
+### 5. Automatic startup and shutdown
+
+I would encapsulate everything inside a test environment.
+
+```go
+type Environment struct {
+	App      *app.Application
+	URL      string
+	DB       *sql.DB
+	Provider *fixture.Provider
+	Network  *fixture.Network
+}
+```
+
+Calling the following function would handle the entire setup.
+
+```go
+env := testutil.StartApplication(t)
+```
+
+#### Startup sequence
+
+1. Create an isolated PostgreSQL database.
+2. Apply migrations.
+3. Populate network, asset, provider, and ruleset fixtures.
+4. Initialize the simulated payment provider.
+5. Initialize the simulated blockchain.
+6. Construct application dependencies.
+7. Start the HTTP server.
+8. Start the worker scheduler.
+9. Wait for application readiness.
+10. Return the testing environment.
+
+#### Shutdown sequence
+
+1. Stop accepting new requests.
+2. Stop scheduling new worker jobs.
+3. Wait for active operations to finish or cancel safely.
+4. Shut down the HTTP server.
+5. Wait for application goroutines to exit.
+6. Close database connections.
+7. Drop the isolated test database.
+8. Release fixture resources.
+
+We can register cleanup using Go's [`t.Cleanup()`](https://pkg.go.dev/testing#T.Cleanup).
+
+```go
+t.Cleanup(func() {
+	env.Shutdown()
+})
+```
+
+The environment should register cleanup as resources are acquired so that
+even partially failed startup attempts are cleaned up.
+
+This gives us the same convenience as our transactional integration tests,
+while allowing real database commits.
+
+### 6. Handling asynchronous state transitions
+
+The most important difference between lifecycle tests and end-to-end tests
+is how we wait for workers.
+
+#### Lifecycle test
+
+```go
+env.RunDepositWorker()
+
+env.AssertRoundState(round, "FUNDED")
+```
+
+#### End-to-end test
+
+```go
+alice.WaitForRoundState(t, round.ID, "FUNDED")
+```
+
+The end-to-end test waits for the application to reach the expected state
+independently.
+
+We could implement a reusable polling helper that repeatedly retrieves the
+round through the API.
+
+```go
+func (c *Client) WaitForRoundState(
+	t *testing.T,
+	roundID string,
+	expected string,
+) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(
+		t.Context(),
+		10*time.Second,
+	)
+	defer cancel()
+
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+
+	var actual string
+
+	for {
+		round, err := c.GetRound(ctx, roundID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		actual = round.State
+
+		if actual == expected {
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf(
+				"round %s expected %s, last observed %s",
+				roundID, expected, actual,
+			)
+		case <-ticker.C:
+		}
+	}
+}
+```
+
+We could further improve this helper by reporting worker failures,
+unexpected terminal states, and recent application logs.
+
+I would explicitly discourage arbitrary waits such as the following.
+
+```go
+time.Sleep(5 * time.Second)
+```
+
+Tests should wait for observable conditions with bounded deadlines.
+
+### 7. Configuring worker execution for testing
+
+We probably don't want a deposit worker that runs every 30 seconds in
+production to take 30 seconds during an automated test.
+
+Worker scheduling intervals should be configurable.
+
+| Worker | Example production interval | Example test interval |
+| --- | --- | --- |
+| Provisioning | 5 seconds | 50 ms |
+| Deposit scanning | 15 seconds | 50 ms |
+| Settlement | 5 seconds | 50 ms |
+| Reconciliation | 30 seconds | 100 ms |
+| Expiration | 30 seconds | 100 ms |
+
+These are illustrative values.
+
+The underlying business logic remains identical. We configure the scheduler
+to discover pending work more frequently during tests.
+
+We should preserve actual locking, idempotency, confirmation, and
+transaction semantics.
+
+### 8. Testing multiple application instances
+
+This is where I think our architecture becomes particularly interesting.
+
+We could start multiple independent application instances sharing the same
+isolated PostgreSQL database within a test.
+
+```go
+func TestConcurrentWalletProvisioning(t *testing.T) {
+	env := testutil.NewEnvironment(t)
+
+	env.StartApplication()
+	env.StartApplication()
+	env.StartApplication()
+
+	round := env.CreateMatchedRound()
+
+	env.WaitForRoundState(round, "AUTHORIZING")
+
+	env.Provider.AssertWalletCount(round, 1)
+}
+```
+
+The setup helper would supply the necessary signed participant preferences.
+
+```text
+         Application A
+         API + Workers
+               │
+         Application B
+         API + Workers
+               │
+         Application C
+         API + Workers
+               │
+               ▼
+       Shared PostgreSQL
+               │
+               ▼
+       Shared fixture provider
+```
+
+All three instances would attempt to discover eligible work.
+
+Our PostgreSQL locking and durable operation mechanisms should ensure that
+exactly one wallet is provisioned.
+
+This would allow us to test the following behaviors.
+
+- Concurrent worker execution.
+- Duplicate payment prevention.
+- Distributed work claiming.
+- Transaction isolation.
+- Lease expiration.
+- Idempotency.
+- Horizontal scaling.
+- Recovery after an application instance disappears.
+
+### 9. Testing application restarts and crash recovery
+
+We should also be able to stop and restart an application while retaining
+the database and simulated external provider state.
+
+```go
+func TestPaymentRecovery(t *testing.T) {
+	env := testutil.NewEnvironment(t)
+
+	instance := env.StartApplication()
+
+	round := env.CreateFundedRound()
+
+	env.Provider.TimeoutAfterNextSubmission()
+
+	env.SubmitJudgment(round)
+
+	env.Provider.WaitForSubmission(round)
+
+	instance.Stop()
+
+	env.StartApplication()
+
+	env.WaitForRoundState(round, "COMPLETED")
+
+	env.Provider.AssertAwardPaidOnce(round)
+}
+```
+
+This would test whether our application can recover an ambiguous payment
+operation without accidentally paying twice.
+
+For precise crash testing, we would also need a way to interrupt execution
+at a controlled point and terminate a separate process without graceful
+shutdown.
+
+I consider this particularly important for 1F91D.
+
+### 10. In-process versus separate-process testing
+
+We have two ways to start the application from Go tests.
+
+| Capability | In-process | Separate process |
+| --- | --- | --- |
+| Start application | Go function | Compiled executable |
+| Startup overhead | Lower | Higher |
+| Real HTTP requests | Yes | Yes |
+| Real workers | Yes | Yes |
+| Real PostgreSQL | Yes | Yes |
+| Inject fixture dependencies | Easy | Requires configuration or fixture servers |
+| Debugging | Easier | More involved |
+| Go race detector | Straightforward | Requires instrumented binary |
+| Test executable configuration | Limited | Yes |
+| Simulate abrupt process termination | Limited | Yes |
+| Test graceful OS signal handling | Limited | Yes |
+
+Go's [`os/exec`](https://pkg.go.dev/os/exec) package allows us to launch
+the compiled application as a subprocess.
+
+```go
+cmd := exec.Command(
+	"./1f91d",
+	"serve",
+	"--config",
+	configPath,
+)
+
+err := cmd.Start()
+```
+
+I would support both approaches eventually.
+
+**In-process end-to-end tests** would cover the majority of application
+behavior.
+
+**Separate-process tests** would focus on deployment configuration, startup,
+shutdown, process crashes, and recovery.
+
+### 11. Recommended testing directory structure
+
+```text
+internal/
+└── testutil/
+    ├── environment.go
+    ├── application.go
+    ├── database.go
+    ├── client.go
+    ├── identity.go
+    ├── fixtures.go
+    ├── assertions.go
+    ├── wait.go
+    └── process.go
+
+tests/
+├── integration/
+├── lifecycle/
+├── concurrency/
+│
+└── e2e/
+    ├── application_test.go
+    ├── proposal_test.go
+    ├── matchmaking_test.go
+    ├── settlement_test.go
+    ├── refund_test.go
+    ├── expiration_test.go
+    ├── multi_instance_test.go
+    ├── restart_test.go
+    └── recovery_test.go
+```
+
+We could execute these tests independently.
+
+```bash
+go test ./tests/e2e/...
+```
+
+Or include the race detector.
+
+```bash
+go test -race -count=1 ./tests/e2e/...
+```
+
+### 12. My recommendation
+
+I would make **programmatic application startup and shutdown a fundamental
+architectural requirement** for 1F91D.
+
+Specifically, I recommend the following standards.
+
+1. The entire application must be startable from a Go function.
+2. Application instances must own their dependencies and resources.
+3. Multiple application instances must be able to coexist in one process.
+4. Avoid mutable global application state.
+5. HTTP listeners must support dynamically allocated ports.
+6. Worker scheduling intervals must be configurable.
+7. Every application instance must support graceful shutdown.
+8. Test environments must automatically clean up resources.
+9. External infrastructure must support deterministic fixture implementations.
+10. End-to-end tests must interact with application functionality through its public API.
+
+I would also make the following a primary development milestone for our project.
+
+> Start a complete 1F91D application, including every worker, from a single
+> Go test. Create two contributors and a judge, publish proposals, complete
+> matchmaking, authorize funding, simulate deposits, select a winner, confirm
+> settlement, and automatically shut down the entire environment.
+
+If we can accomplish that reliably, we will have an excellent foundation for
+developing and maintaining this system as its complexity grows.
