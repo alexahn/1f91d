@@ -975,3 +975,226 @@ A collective could independently maintain and distribute a list of judges it con
 - Continue developing safeguards against collusion and manufactured reputation.
 
 **Let a reputation system emerge through the collective decisions of participants.** Contributors have an incentive to identify trustworthy judges, and judges have an incentive to earn and maintain that trust.
+
+## Judge Payout Addresses and Asset Eligibility
+
+The [judge compensation proposal](#judge-compensation-and-30-day-subscriptions) includes a 2% judge fee. The existing schema in [ARCHITECTURE1.md](./ARCHITECTURE1.md#L1403) does not yet support judge payouts.
+
+I would introduce one new table for judge payout destinations and reuse the existing payment infrastructure for settlement.
+
+### 1. Can we reuse an existing table?
+
+| Existing table | Purpose | Reusable for judge payouts? |
+|---|---|---|
+| `round_wallets` | Holds pooled contributor funds | Yes, as the payment source |
+| `receiving_addresses` | Receives contributor deposits | No |
+| `payment_instructions` | Stores contributor-specific payment preferences | No, currently requires a contributor seat |
+| `round_terms` | Stores the immutable financial agreement | Yes, with additional fields |
+| `payment_submissions` | Tracks outgoing payment operations | Yes, with modifications |
+| `payouts` | Records awards, fees and refunds | Yes, with modifications |
+| `finalized_transfers` | Records verified blockchain transactions | Yes |
+
+The missing component is a persistent registry of assets that each judge accepts and their corresponding payout addresses.
+
+### 2. Proposed `judge_payout_addresses` table
+
+```sql
+CREATE TABLE judge_payout_addresses (
+    judge_id        uuid NOT NULL REFERENCES judges,
+    asset_id        uuid NOT NULL REFERENCES assets,
+    address         payment_address NOT NULL,
+    enabled         boolean NOT NULL DEFAULT true,
+    verified_at     timestamptz,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+
+    PRIMARY KEY (judge_id, asset_id)
+);
+```
+
+This would allow each judge to register one payout destination per supported asset.
+
+| Judge | Asset | Network | Payout address |
+|---|---|---|---|
+| Judge A | USDC | Ethereum | `0x123...` |
+| Judge A | USDC | Base | `0x123...` |
+| Judge A | BTC | Bitcoin | `bc1q...` |
+| Judge B | USDC | Solana | `7xKX...` |
+| Judge B | SOL | Solana | `7xKX...` |
+
+The network is already determined by `asset_id`, so we don't need a separate `network_id` column.
+
+The judge would retain custody of their own wallets and private keys.
+
+### 3. Why associate payout addresses with assets?
+
+I would explicitly associate each address with an **asset**, even if multiple assets share the same network and payout address.
+
+For example, a judge might be willing to accept USDC on Ethereum but unwilling to accept ETH or another ERC-20 token. Registering an Ethereum address alone would leave that preference ambiguous.
+
+An asset-specific registration declares that the judge accepts compensation in that asset and specifies where the compensation should be delivered. This also means we don't need a separate `judge_supported_assets` table.
+
+### 4. Judge eligibility
+
+A judge should be ineligible for a round if they cannot receive compensation in its asset.
+
+I would introduce an `eligible_judges` view.
+
+```sql
+CREATE VIEW eligible_judges AS
+SELECT
+    j.id AS judge_id,
+    j.signer,
+    j.name,
+    p.asset_id,
+    p.address AS payout_address
+FROM judges j
+JOIN judge_payout_addresses p
+    ON p.judge_id = j.id
+WHERE j.suspended = false
+  AND j.subscribed_until > now()
+  AND p.enabled = true
+  AND p.verified_at IS NOT NULL;
+```
+
+The following query finds judges who accept a particular asset.
+
+```sql
+SELECT *
+FROM eligible_judges
+WHERE asset_id = $1;
+```
+
+The API could expose this filter through the judge directory.
+
+```http
+GET /v1/judges?asset_id=U1
+```
+
+Additional eligibility checks would still apply when selecting a judge.
+
+| Requirement | Required |
+|---|---|
+| Active subscription | Yes |
+| Registered payout address for the exact asset | Yes |
+| Validated payout destination | Yes |
+| Unsuspended account | Yes |
+| Distinct signing identity from both contributors | Yes |
+| Available for assignments | Yes |
+| Judge fee meets network and provider minimums | Yes |
+
+These checks should apply to explicit selection, randomized selection and trusted-list selection.
+
+### 5. Freezing the judge's payout address
+
+There is an important distinction between a judge's registered payout address and the payout address associated with an existing round.
+
+1. Judge A registers payout address `0x111`.
+2. Two contributors select Judge A.
+3. Both contributors authorize the round.
+4. Judge A changes their registered payout address to `0x222`.
+
+The existing round must continue using `0x111`.
+
+I would therefore add the following fields to the existing [`round_terms` table](./ARCHITECTURE1.md#L1188).
+
+```sql
+judge_payout_address payment_address NOT NULL,
+judge_token_account  payment_address
+```
+
+The optional token account would accommodate networks such as Solana, consistent with the existing architecture.
+
+The judge's payout destination would be resolved and validated during provisioning, then frozen alongside the other payment instructions.
+
+Both contributors would sign these terms before depositing funds. Subsequent changes to the judge's registered payout address would apply only to future agreements.
+
+### 6. Reusing the existing payouts table
+
+The existing [`payouts` table](./ARCHITECTURE1.md#L1403) currently supports three payout kinds.
+
+```sql
+kind text NOT NULL CHECK (
+    kind IN ('award', 'fee', 'refund')
+)
+```
+
+I would expand this constraint to distinguish the two fees.
+
+```sql
+kind text NOT NULL CHECK (
+    kind IN (
+        'award',
+        'maintenance_fee',
+        'judge_fee',
+        'refund'
+    )
+)
+```
+
+A successfully adjudicated round with a 100 USDC pool would generate three payout records.
+
+| Payout kind | Recipient | Amount |
+|---|---|---:|
+| `award` | Winning contributor | 95 USDC |
+| `maintenance_fee` | 1F91D treasury | 3 USDC |
+| `judge_fee` | Assigned judge | 2 USDC |
+
+The [payout validation trigger](./ARCHITECTURE1.md#L1430), payment submission types, seat constraints and round transition guards would also need updating to accommodate three payouts.
+
+The round would enter `COMPLETED` once all three payments have been confirmed.
+
+### 7. Proposed API
+
+Judges should be able to manage their own payout destinations through authenticated requests.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /judges?asset_id=U1` | Discover eligible judges |
+| `GET /judges/{id}/assets` | Retrieve accepted assets |
+| `GET /me/judge/payout-addresses` | List registered payout addresses |
+| `PUT /me/judge/payout-addresses/{asset_id}` | Register or replace a payout address |
+| `DELETE /me/judge/payout-addresses/{asset_id}` | Disable acceptance of an asset |
+
+Payout address registration and changes should require a signed instruction from the judge and network-specific destination validation.
+
+### 8. Resulting architecture
+
+```text
+judges
+  │
+  ├── judge_subscriptions
+  │
+  ├── judge_payout_addresses ─── assets
+  │
+  ├── judge_statistics
+  │
+  └── judge_asset_statistics
+
+rulesets
+  │
+  ▼
+lobbies ────────── selected judge
+  │
+  ▼
+matches
+  │
+  ▼
+rounds ─────────── assigned judge
+  │
+  ├── round_terms ─── frozen judge payout address
+  │
+  ├── decisions
+  │
+  └── payouts
+        ├── Award             95%
+        ├── Maintenance fee    3%
+        └── Judge fee          2%
+```
+
+### Recommendation
+
+Introduce exactly one additional persistent table for this requirement, `judge_payout_addresses`.
+
+Reuse the existing `assets`, `round_terms`, `payment_submissions`, `payouts` and `finalized_transfers` infrastructure with the necessary extensions.
+
+**A judge's supported assets should be determined by their active, validated payout registrations.** This keeps asset eligibility, payment preferences and judge discovery consistent without introducing another independent source of truth.
