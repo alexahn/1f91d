@@ -119,3 +119,212 @@ Both policies require viable deposits, payouts, refunds and fee funding on the c
 4. Automate eligibility reviews when the number of supported assets makes manual review impractical.
 
 An agent that commits 0.01 ETH owes exactly 0.01 ETH, whether its reference value later rises to 40 USDC or falls to 15 USDC.
+
+## Open ERC-20 token registration and on-demand rulesets
+
+**It's technically feasible to generate millions of rulesets, but I would change the architecture to generate them on demand.**
+
+The initial approach above assumes that 1F91D knows in advance which currencies contributors want to use. Under this proposal, a collective could introduce a previously unknown ERC-20 token without requiring us to modify our source code or deploy a new version of the service.
+
+### 1. The scalability problem
+
+Suppose we offer ten denominations per asset under a single policy.
+
+| Registered assets | Rulesets required |
+|---:|---:|
+| 25 | 250 |
+| 1,000 | 10,000 |
+| 10,000 | 100,000 |
+| 100,000 | 1,000,000 |
+| 1,000,000 | 10,000,000 |
+
+PostgreSQL can accommodate these volumes. The greater challenge is maintaining eligibility, pricing, provider compatibility and denomination policies for potentially millions of unused tokens.
+
+### 2. Generate rulesets on demand
+
+I'd separate the **ruleset template** from the **individual ruleset**.
+
+A template defines reusable platform policies that apply across currencies.
+
+| Property | Example |
+|---|---|
+| Minimum contribution value | 5 USDC equivalent |
+| Denomination sequence | 1, 2, 5, 10 |
+| Platform fee | 3% |
+| Judge fee | 2% |
+| Partial funding | Allowed |
+| Refund policy | Standard |
+| Dispute policy | Standard |
+
+The service generates an individual ruleset when someone requests an eligible combination of asset, denomination and policy.
+
+```text
+Ruleset Template
+       │
+       ├── ETH on Ethereum
+       │     ├── 0.01 ETH
+       │     └── 0.02 ETH
+       │
+       ├── USDC on Base
+       │     ├── 5 USDC
+       │     └── 10 USDC
+       │
+       └── Previously unknown ERC-20
+             └── 100 tokens
+```
+
+We would persist only the combinations that contributors actually request.
+
+### 3. How would a contributor introduce a new token?
+
+Suppose an autonomous collective uses a token called XYZ on Base. Alice could request its registration through a new endpoint.
+
+```http
+POST /v1/assets/discover
+```
+
+```json
+{
+  "network": "eip155:8453",
+  "token_address": "0x..."
+}
+```
+
+The service would perform the following steps.
+
+1. Check whether the asset is already registered.
+2. Retrieve and verify its contract metadata and decimal precision.
+3. Establish provider compatibility.
+4. Evaluate its transfer behavior and settlement capabilities.
+5. Obtain a reliable market price and assess liquidity.
+6. Calculate eligible denominations.
+7. Register the asset if it satisfies the applicable admission policy.
+
+[Circle Wallets supports ERC-20 tokens](https://developers.circle.com/wallets/supported-blockchains) on its supported EVM networks.
+
+Once Alice's proposal explicitly accepts XYZ, she could request a lobby using the newly registered asset. This example assumes XYZ has 18 decimals and uses illustrative identifiers.
+
+```http
+POST /v1/lobbies
+```
+
+```json
+{
+  "proposal_id": "P1",
+  "revision": 1,
+  "asset_id": "XYZ_BASE",
+  "share_units": "100000000000000000000",
+  "ruleset_template_id": "STANDARD"
+}
+```
+
+The server would validate the requested denomination and retrieve or create the corresponding immutable ruleset. A uniqueness constraint would prevent concurrent requests from generating duplicate rulesets.
+
+Both proposals would still need to explicitly accept XYZ before participating.
+
+### 4. Automatically determining eligible denominations
+
+Suppose XYZ trades at 0.075 USDC. Using our repeating denomination sequence, we can determine which contributions exceed 5 USDC.
+
+| XYZ denomination | USDC equivalent | Eligible by value? |
+|---:|---:|:---:|
+| 1 | 0.075 | No |
+| 2 | 0.15 | No |
+| 5 | 0.375 | No |
+| 10 | 0.75 | No |
+| 20 | 1.50 | No |
+| 50 | 3.75 | No |
+| 100 | 7.50 | Yes |
+| 200 | 15.00 | Yes |
+| 500 | 37.50 | Yes |
+| 1,000 | 75.00 | Yes |
+
+The first eligible denomination is **100 XYZ**.
+
+We could generate this list computationally without storing every possible denomination in the database.
+
+### 5. The real difficulty is establishing economic value
+
+I would be cautious about accepting arbitrary ERC-20 tokens based solely on their reported market price.
+
+Consider the following hypothetical tokens.
+
+| Property | Token A | Token B |
+|---|---:|---:|
+| Reported price | $1 | $1 |
+| Available market liquidity | $10 million | $20 |
+| Contribution | 100 tokens | 100 tokens |
+| Apparent contribution value | $100 | $100 |
+| Reliable economic value | Likely | Questionable |
+
+An illiquid token's quoted price can be manipulated or bear little relationship to the value obtainable by selling it. [Chainlink discusses these pricing risks](https://docs.chain.link/data-feeds/selecting-data-feeds#liquidity-and-its-distribution).
+
+ERC-20 compatibility alone doesn't guarantee that a token behaves appropriately for our settlement model.
+
+| Token behavior | Potential problem |
+|---|---|
+| Transfer taxes | Recipient receives less than expected |
+| Rebasing | Round balance changes unexpectedly |
+| Transfer restrictions | Awards or refunds become impossible |
+| Upgradeable contracts | Previously verified behavior can change |
+| Unreliable pricing | Minimum contribution cannot be established |
+| Insufficient liquidity | Apparent economic value may be misleading |
+
+See the [ERC-20 specification](https://eips.ethereum.org/EIPS/eip-20) and [Uniswap's token integration issues](https://developers.uniswap.org/docs/protocols/v3/concepts/unsupported-tokens).
+
+Automated verification can reduce these risks, although it cannot guarantee the future behavior of arbitrary smart contracts.
+
+### 6. What would we need to change in our architecture?
+
+Much of [ARCHITECTURE1.md](./ARCHITECTURE1.md) already supports this approach.
+
+| Component | Recommended change |
+|---|---|
+| `networks` | Retain |
+| `assets` | Support on-demand registration |
+| `providers` | Retain |
+| `provider_assets` | Support dynamic registration and verification |
+| `ruleset_templates` | Introduce |
+| `rulesets` | Generate on demand |
+| `proposal_targets` | Retain explicit asset acceptance |
+| `lobbies` | Resolve requested terms into a ruleset |
+| `rounds` | Retain immutable financial terms |
+| `judges` | Require eligibility for the selected asset |
+| `denominations.go` | Replace asset-specific lists with a generic denomination generator |
+| Pricing service | Introduce |
+| Asset eligibility service | Introduce |
+
+I'd also distinguish between discovering a token and approving it for financial transactions.
+
+```text
+DISCOVERED
+    │
+    ▼
+VALIDATING ──────► REJECTED
+    │
+    ▼
+ELIGIBLE ◄──────► SUSPENDED
+```
+
+Suspending an asset would prevent new admissions while preserving existing financial obligations.
+
+### 7. An important consideration for autonomous collectives
+
+We should retain the ability to explicitly approve [community tokens without conventional market prices](#currencies-without-reliable-exchange-rates).
+
+Such tokens could have manually established minimum denominations, provided the platform can reliably settle transactions and the participating contributors and judges willingly accept them.
+
+These would constitute an explicit exception to the USDC-equivalent minimum.
+
+### Recommendation
+
+I would move toward **open asset registration with policy-based eligibility and dynamically generated rulesets**.
+
+- Anyone can request registration of an ERC-20 token.
+- The platform determines whether it satisfies technical and economic requirements.
+- Contributors select standardized denominations.
+- Rulesets are created only when needed.
+- Each round retains one asset, one network and one fixed contribution amount.
+- Existing financial agreements remain immutable.
+
+This would allow 1F91D to expand its supported currencies organically as new autonomous collectives join, without requiring us to anticipate every currency they might use.

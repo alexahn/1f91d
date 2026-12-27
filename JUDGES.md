@@ -1198,3 +1198,556 @@ Introduce exactly one additional persistent table for this requirement, `judge_p
 Reuse the existing `assets`, `round_terms`, `payment_submissions`, `payouts` and `finalized_transfers` infrastructure with the necessary extensions.
 
 **A judge's supported assets should be determined by their active, validated payout registrations.** This keeps asset eligibility, payment preferences and judge discovery consistent without introducing another independent source of truth.
+
+## Shared Wallet Infrastructure for Rounds and Judge Subscriptions
+
+I think the independent `wallets` table is the better architectural decision. I would also eliminate `judge_subscription_invoices` given our current subscription model.
+
+My previous recommendation assumed that each subscription payment needed a separate payment request. Since we have a fixed subscription amount and a fixed subscription duration, we can simplify this considerably.
+
+**Every qualifying payment received at a judge's designated subscription address automatically extends their subscription by 30 days.**
+
+### 1. Generalize the existing wallet infrastructure
+
+Currently, [`round_wallets`](./ARCHITECTURE1.md#L1077) combines two responsibilities.
+
+- Managing wallet provisioning, provider selection and operational state.
+- Associating a wallet with a particular round.
+
+The first responsibility is reusable throughout the application.
+
+I would extract it into an independent `wallets` table that has no knowledge of rounds, judges or subscriptions.
+
+```sql
+CREATE TABLE wallets (
+    id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    asset_id          uuid NOT NULL REFERENCES assets,
+    provider_asset_id uuid NOT NULL,
+    provider_id       uuid NOT NULL REFERENCES providers,
+    network_id        uuid NOT NULL,
+    family            text NOT NULL,
+    provider_ref      text,
+    state             text NOT NULL DEFAULT 'ready'
+                      CHECK (state IN (
+                          'ready',
+                          'in_flight',
+                          'unknown',
+                          'succeeded',
+                          'failed',
+                          'stopped'
+                      )),
+    generation        bigint NOT NULL DEFAULT 0,
+    lease_until       timestamptz,
+    next_check_at     timestamptz NOT NULL DEFAULT now(),
+    retired_at        timestamptz,
+
+    UNIQUE (provider_id, provider_ref),
+    UNIQUE (id, asset_id),
+
+    FOREIGN KEY (provider_asset_id, asset_id)
+        REFERENCES provider_assets (id, asset_id),
+
+    FOREIGN KEY (asset_id, network_id)
+        REFERENCES assets (id, network_id),
+
+    FOREIGN KEY (network_id, family)
+        REFERENCES networks (id, family)
+);
+```
+
+This is a simplified adaptation of the existing schema. I would retain its provisioning safeguards, immutable provider bindings and retry constraints.
+
+### 2. Generalize receiving addresses
+
+I would also generalize the existing [`receiving_addresses` table](./ARCHITECTURE1.md#L1129) by replacing its dependency on `round_id` with `wallet_id`.
+
+```sql
+CREATE TABLE wallet_addresses (
+    id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    wallet_id       uuid NOT NULL REFERENCES wallets,
+    network_id      uuid NOT NULL REFERENCES networks,
+    operation_id    uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    derivation_ref  text,
+    address         payment_address,
+    token_account   payment_address,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+
+    UNIQUE (wallet_id, derivation_ref),
+    UNIQUE (network_id, address),
+    UNIQUE (network_id, token_account)
+);
+```
+
+The wallet's network and address network must also agree, enforced through a composite foreign key.
+
+This retains the ability to support multiple receiving addresses per wallet. Round-specific seat and slot assignments would remain part of the round payment infrastructure.
+
+### 3. Associate wallets with rounds
+
+The `rounds` table could reference its wallet directly.
+
+```sql
+wallet_id uuid NOT NULL UNIQUE,
+
+FOREIGN KEY (wallet_id, asset_id)
+    REFERENCES wallets (id, asset_id)
+```
+
+The wallet provisioning record and round would be created in the same database transaction.
+
+This would eliminate the need for a separate `round_wallets` table.
+
+### 4. Associate subscription addresses with judges
+
+I would introduce a small association table.
+
+```sql
+CREATE TABLE judge_subscription_wallets (
+    judge_id          uuid NOT NULL REFERENCES judges,
+    asset_id          uuid NOT NULL REFERENCES assets,
+    wallet_address_id uuid NOT NULL UNIQUE
+                      REFERENCES wallet_addresses,
+    created_at        timestamptz NOT NULL DEFAULT now(),
+
+    PRIMARY KEY (judge_id, asset_id)
+);
+```
+
+This associates a judge with a platform-controlled receiving address for each supported subscription asset. The complete schema should also enforce that the address belongs to a wallet for the declared asset.
+
+| Judge | Subscription asset | Receiving address |
+|---|---|---|
+| Judge A | USDC on Base | `0x111...` |
+| Judge B | USDC on Base | `0x222...` |
+| Judge C | USDC on Base | `0x333...` |
+
+The receiving address uniquely identifies which judge should receive subscription credit.
+
+Depending on the network and provider, these addresses could belong to a shared subscription collection wallet or individual wallets.
+
+This distinction is useful because it avoids requiring a separate wallet for every judge when the provider supports multiple receiving addresses.
+
+Subscription collection wallets must remain separate from round wallets to preserve the isolation of contributor funds.
+
+### 5. Subscription renewals without invoices
+
+The subscription process becomes considerably simpler.
+
+```text
+Judge registers
+       │
+       ▼
+Request subscription address
+       │
+       ▼
+Provision wallet/address if necessary
+       │
+       ▼
+Return subscription address
+       │
+       ▼
+Judge transfers 5 USDC
+       │
+       ▼
+Payment scanner detects transfer
+       │
+       ▼
+Verify asset, amount and finality
+       │
+       ▼
+Identify judge by receiving address
+       │
+       ▼
+Record subscription payment
+       │
+       ▼
+Extend subscription by 30 days
+```
+
+The judge can reuse their designated subscription address for subsequent renewals.
+
+The renewal calculation would use the following update.
+
+```sql
+UPDATE judges
+SET subscribed_until =
+    GREATEST(
+        COALESCE(subscribed_until, now()),
+        now()
+    ) + interval '720 hours'
+WHERE id = $1
+  AND mode = 'external';
+```
+
+An early renewal extends the existing subscription. A renewal after expiration starts a fresh 30-day period.
+
+The existing proposed `judge_subscriptions` table would retain the payment history, including a unique reference to the finalized transfer. Recording the payment and extending the subscription must happen atomically to prevent duplicate credits.
+
+Incorrect amounts and unsupported assets would be recorded for reconciliation.
+
+One important implication is that anyone who knows a judge's subscription address could pay for that judge's subscription. I think allowing sponsored subscriptions is reasonable, provided payment grants no control over the judge's identity or configuration.
+
+### 6. Subscription addresses versus payout addresses
+
+We should preserve the distinction between these two types of addresses.
+
+| | Subscription address | Payout address |
+|---|---|---|
+| Table | `judge_subscription_wallets` | `judge_payout_wallets` |
+| Controlled by | 1F91D | External judge |
+| Payment direction | Judge → Platform | Platform → Judge |
+| Purpose | Subscription renewal | Judgment compensation |
+| Platform provisions wallet | Yes, where necessary | No |
+| Required for hosted judges | No | No |
+
+Hosted judges remain exempt from subscriptions, and their compensation continues to use the platform's `fee_recipient` address.
+
+### 7. Generalizing the payment scanner
+
+Another significant advantage of this design is that we can reuse the same payment scanner for multiple purposes.
+
+The existing [`scan_checkpoints`](./ARCHITECTURE1.md#L1283) and `transfer_exceptions` tables could reference `wallet_id` instead of `round_id`.
+
+```text
+                      wallets
+                         │
+                  wallet_addresses
+                         │
+                   Payment scanner
+                         │
+                 finalized_transfers
+                         │
+            ┌────────────┴────────────┐
+            │                         │
+       Round payment          Subscription payment
+            │                         │
+         deposits              judge_subscriptions
+            │                         │
+       Fund round              Extend subscription
+```
+
+The scanner would discover and verify transfers. The corresponding application logic would determine how each transfer should be credited.
+
+### 8. Resulting database architecture
+
+```text
+wallets
+  │
+  ├── wallet_addresses
+  │       │
+  │       └── judge_subscription_wallets
+  │
+  ├── scan_checkpoints
+  │
+  ├── transfer_exceptions
+  │
+  └── rounds
+
+judges
+  │
+  ├── judge_subscription_wallets
+  ├── judge_subscriptions
+  ├── judge_payout_wallets
+  ├── judge_statistics
+  └── judge_asset_statistics
+```
+
+### 9. When would invoices become necessary?
+
+I would reconsider invoices if we introduce any of the following features.
+
+- Variable subscription pricing.
+- Promotional discounts.
+- Expiring exchange-rate quotes.
+- Multiple subscription plans with different prices.
+- Payment-specific expiration deadlines.
+
+For a fixed 5 USDC subscription that grants 30 days of eligibility, invoices introduce additional state that we currently have little use for. We would still need a clear policy for payments received around future pricing changes.
+
+### My recommendation
+
+| Table | Action |
+|---|---|
+| `wallets` | Generalize from `round_wallets` |
+| `wallet_addresses` | Generalize from `receiving_addresses` |
+| `rounds` | Add `wallet_id` |
+| `judge_subscription_wallets` | Create |
+| `judge_subscriptions` | Retain |
+| `judge_payout_wallets` | Retain |
+| `scan_checkpoints` | Reference `wallet_id` |
+| `transfer_exceptions` | Reference `wallet_id` |
+| `judge_wallets` | Unnecessary |
+| `judge_subscription_invoices` | Unnecessary |
+
+I particularly like the independent wallet abstraction because it makes the payment infrastructure reusable for future features, including direct platform donations, additional subscription services and other funding mechanisms.
+
+**The wallet infrastructure should understand how to provision wallets, receive funds, verify transfers and execute payments. The application should determine what those payments mean.**
+
+## Judge Wallet Associations and Subscription Payment Monitoring
+
+I like the symmetry of having both tables contain `judge_id`, `asset_id` and `wallet_id`. It makes the wallet infrastructure more consistent and keeps the actual addresses in a single location.
+
+I would distinguish between **wallet management, payment monitoring and payment attribution**. These are three separate responsibilities.
+
+### 1. Unified wallet architecture
+
+Both tables could have essentially identical structures.
+
+#### `judge_subscription_wallets`
+
+```sql
+CREATE TABLE judge_subscription_wallets (
+    judge_id   uuid NOT NULL REFERENCES judges,
+    asset_id   uuid NOT NULL REFERENCES assets,
+    wallet_id  uuid NOT NULL UNIQUE,
+
+    PRIMARY KEY (judge_id, asset_id),
+
+    FOREIGN KEY (wallet_id, asset_id)
+        REFERENCES wallets (id, asset_id)
+);
+```
+
+#### `judge_payout_wallets`
+
+```sql
+CREATE TABLE judge_payout_wallets (
+    judge_id   uuid NOT NULL REFERENCES judges,
+    asset_id   uuid NOT NULL REFERENCES assets,
+    wallet_id  uuid NOT NULL,
+
+    PRIMARY KEY (judge_id, asset_id),
+
+    FOREIGN KEY (wallet_id, asset_id)
+        REFERENCES wallets (id, asset_id)
+);
+```
+
+The actual addresses would reside in the existing proposed `wallet_addresses` table.
+
+```text
+judges
+  │
+  ├── judge_subscription_wallets
+  │            │
+  │            ▼
+  │         wallets ─── wallet_addresses
+  │
+  └── judge_payout_wallets
+               │
+               ▼
+            wallets ─── wallet_addresses
+```
+
+The `UNIQUE` constraint on the subscription wallet ensures that a subscription payment can be attributed to exactly one judge. This assumes a dedicated subscription wallet per judge and asset.
+
+### 2. Distinguishing wallet ownership
+
+Our previous `wallets` design assumed that every wallet was provisioned and controlled by 1F91D.
+
+If we also use this table for external judge payout wallets, we need to accommodate externally controlled wallets.
+
+I would introduce a `custody` field.
+
+```sql
+custody text NOT NULL CHECK (
+    custody IN ('platform', 'external')
+)
+```
+
+| Wallet purpose | Custody | Provisioned by | Monitor incoming payments |
+|---|---|---|---|
+| Round | Platform | 1F91D | Yes |
+| Judge subscription | Platform | 1F91D | Yes |
+| Judge payout | External | Judge | No |
+| Platform treasury | Platform | 1F91D | As needed |
+
+Provider-specific provisioning fields would become optional for externally controlled wallets, with corresponding database constraints.
+
+We would also need to identify the designated payout address when a wallet has multiple addresses.
+
+### 3. Do we need invoices?
+
+We want to avoid continuously scanning thousands of subscription wallets belonging to judges who may have stopped using the platform months ago.
+
+Consider a platform with 100,000 registered judges, 5,000 active judges and 200 judges currently attempting to renew their subscriptions.
+
+Ideally, our high-frequency payment workers would be monitoring those 200 pending payments.
+
+There are three possible approaches.
+
+| Approach | Complexity | Monitoring workload |
+|---|---|---|
+| Continuously monitor every subscription wallet | Low | Potentially very high |
+| Monitor wallets with pending invoices | Moderate | Low |
+| Provider notifications with periodic reconciliation | Moderate | Depends on provider capabilities |
+
+**I would introduce invoices for subscription payments if we want explicit, time-limited payment monitoring.**
+
+### 4. A simplified invoice table
+
+Since the wallet infrastructure already handles addresses and providers, the invoice table can be considerably simpler than my original proposal.
+
+```sql
+CREATE TABLE judge_subscription_invoices (
+    id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    judge_id        uuid NOT NULL REFERENCES judges,
+    asset_id        uuid NOT NULL REFERENCES assets,
+    wallet_id       uuid NOT NULL,
+    amount_units    asset_amount NOT NULL CHECK (amount_units > 0),
+    status          text NOT NULL DEFAULT 'pending'
+                    CHECK (status IN (
+                        'pending',
+                        'paid',
+                        'expired',
+                        'cancelled'
+                    )),
+    transfer_id     bigint UNIQUE REFERENCES finalized_transfers,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    expires_at      timestamptz NOT NULL,
+    paid_at         timestamptz,
+
+    FOREIGN KEY (wallet_id, asset_id)
+        REFERENCES wallets (id, asset_id),
+
+    CHECK (expires_at > created_at)
+);
+```
+
+The complete schema should also enforce that the referenced subscription wallet belongs to the specified judge. Each invoice should bind to its designated receiving address if the wallet has multiple addresses.
+
+We could prevent concurrent pending invoices for the same judge and asset.
+
+```sql
+CREATE UNIQUE INDEX one_pending_subscription_invoice
+ON judge_subscription_invoices (judge_id, asset_id)
+WHERE status = 'pending';
+```
+
+### 5. How service workers discover payments
+
+A service worker could discover subscription wallets requiring monitoring through a simple query.
+
+```sql
+SELECT
+    i.id AS invoice_id,
+    i.judge_id,
+    i.asset_id,
+    i.amount_units,
+    i.wallet_id,
+    i.expires_at
+FROM judge_subscription_invoices i
+WHERE i.status = 'pending'
+ORDER BY i.created_at;
+```
+
+The worker would then use the shared wallet infrastructure to scan the corresponding addresses.
+
+```text
+Judge requests subscription
+             │
+             ▼
+Create or retrieve subscription wallet
+             │
+             ▼
+Create pending invoice
+             │
+             ▼
+Return address and required amount
+             │
+             ▼
+Worker monitors pending invoice
+             │
+       ┌─────┴─────┐
+       │           │
+    Payment     Deadline
+    received    reached
+       │           │
+       ▼           ▼
+    Verify      Complete final
+    transfer    payment scan
+       │           │
+       ▼           ▼
+    Mark paid   Mark expired
+       │
+       ▼
+Extend subscription
+```
+
+As with round funding, invoice expiration would require checking finalized payment evidence through the deadline. Payments arriving outside the permitted window would require reconciliation.
+
+### 6. An even simpler alternative
+
+**We could eliminate the distinction between `judge_subscription_invoices` and `judge_subscriptions`.**
+
+A subscription could begin as a pending payment request and become an active subscription period once payment is confirmed.
+
+```sql
+CREATE TABLE judge_subscriptions (
+    id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    judge_id        uuid NOT NULL REFERENCES judges,
+    asset_id        uuid NOT NULL REFERENCES assets,
+    wallet_id       uuid NOT NULL,
+    amount_units    asset_amount NOT NULL CHECK (amount_units > 0),
+
+    status          text NOT NULL DEFAULT 'pending'
+                    CHECK (status IN (
+                        'pending',
+                        'paid',
+                        'expired',
+                        'cancelled'
+                    )),
+
+    transfer_id     bigint UNIQUE REFERENCES finalized_transfers,
+
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    payment_by      timestamptz NOT NULL,
+    paid_at         timestamptz,
+    starts_at       timestamptz,
+    expires_at      timestamptz,
+
+    FOREIGN KEY (wallet_id, asset_id)
+        REFERENCES wallets (id, asset_id)
+);
+```
+
+Additional constraints would enforce that paid subscriptions have verified transfer evidence and valid subscription periods.
+
+This table would serve three purposes.
+
+- Pending payment discovery for workers.
+- Subscription payment history.
+- Historical subscription eligibility periods.
+
+A successfully paid record would retain its `paid` status permanently. Current eligibility would be determined by the subscription dates.
+
+### 7. Recommended architecture
+
+I think the combined subscription and invoice approach is the best starting point for our project.
+
+```text
+wallets
+  ├── wallet_addresses
+  ├── scan_checkpoints
+  └── transfer_exceptions
+
+judges
+  ├── judge_subscription_wallets
+  ├── judge_payout_wallets
+  ├── judge_subscriptions
+  ├── judge_statistics
+  └── judge_asset_statistics
+```
+
+| Table | Responsibility |
+|---|---|
+| `wallets` | Wallet identity, custody and provisioning |
+| `wallet_addresses` | Actual blockchain addresses |
+| `judge_subscription_wallets` | Associate subscription wallets with judges |
+| `judge_payout_wallets` | Associate compensation wallets with judges |
+| `judge_subscriptions` | Payment requests, payment history and subscription periods |
+| `finalized_transfers` | Verified blockchain transaction evidence |
+
+This gives us the benefits of an invoice system without introducing another table, while maintaining a consistent wallet abstraction across the entire platform.
+
+**I would adopt the three-column wallet association tables and extend `judge_subscriptions` to support pending payments.**
