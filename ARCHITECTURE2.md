@@ -19,7 +19,7 @@ This revision of [ARCHITECTURE1.md](ARCHITECTURE1.md) retains its [network and p
 | [3. Matchmaking API](#3-matchmaking-api) | Endpoints, examples and [signed terms](#what-the-contributors-sign) |
 | [4. Transactions and races](#4-transactions-and-races) | Locks, [routing](#selecting-and-pinning-a-provider), retries and durable work |
 | [5. Deposits and settlement](#5-deposits-and-settlement) | [Adapters](#network-and-provider-adapters), [network rules](#network-specific-rules), payouts and refunds |
-| [6. PostgreSQL schema](#6-postgresql-schema) | Standalone executable SQL, constraints, triggers and views |
+| [6. PostgreSQL schema](#6-postgresql-schema) | Standalone executable SQL, [access patterns and indexes](#access-patterns-and-indexes), constraints, triggers and views |
 | [7. Acceptance tests](#7-acceptance-tests) | Race scenarios, cross-asset checks and schema installation |
 
 ## 1. Architecture
@@ -80,7 +80,7 @@ judge_subscription_wallets ──┼──► wallets ──┬──► wallet_
 judge_payout_wallets ────────┘              └──► wallet_provisioning (platform only)
 
 command_receipts ──► authorizations ──┬──► proposal_revisions, endorsements
-                                      ├──► round_authorizations, decisions, round_reports
+                                      ├──► round_authorizations, decisions, round_spending_reports
                                       └──► judges, judge_payout_wallets
 ```
 
@@ -265,7 +265,7 @@ The API spells states in uppercase. SQL stores lowercase. IDs like `L1` and `M2`
 | `GET /judges?asset_id=U1&mode=external` · `GET /judges/{id}` | Filter discovery by eligibility and mode. Show profile, availability, aggregate counts and values by asset, keeping private evidence restricted. |
 | `GET /judges/{id}/assets` · `GET /me/judge/payout-wallets` | List supported assets or the authenticated judge's current destinations. |
 | `PUT /me/judge/payout-wallets/{asset_id}` · `DELETE /me/judge/payout-wallets/{asset_id}` | Register, replace or disable an external destination using a signed command. Compare the previous assignment under lock. |
-| `POST /me/judge/subscriptions` | Request a term in an accepted subscription asset. Return `202` with a status link while the wallet is provisioning. Once ready, return the pending request ID, payment deadline, address and amount. |
+| `POST /me/judge/subscriptions` | Request a term at the configured price. Return `202` with a status link while the wallet is provisioning. Once ready, return the pending request ID, asset ID, payment deadline, address and amount. |
 | `GET /me/judge/subscriptions` · `GET /me/judge/subscriptions/{id}` | Read collection wallet readiness, payment history, coverage and verified receiving instructions for an open request. Hosted judges are exempt. |
 
 For example, a judge can authorize a new receiving account with `PUT /v1/me/judge/payout-wallets/U1`. Here and below, sample IDs, messages and signatures are abbreviated.
@@ -287,11 +287,10 @@ Derive the judge from the session. Validate the exact network, asset, address an
 | `POST /rounds/{r}/authorize` | Submit the caller's exact signed authorization. Return the collection window only when both have signed. |
 | `POST /rounds/{r}/cancel` | Cancel during provisioning or authorization. Include the reason. |
 | `GET /rounds/{r}/deposit-instructions` | For the unpaid caller while collection is open, return the signed asset, exact amount, seat address, source if applicable, required token accounts and time or position window. |
-| `POST /rounds/{r}/deposit-hints` | Submit the network-native `tx_id` for inspection, including a transaction signature for Solana. `202` acknowledges the hint. The scanner independently enumerates events or outputs. |
 | `GET /me/judging?state=FUNDED` · `POST /rounds/{r}/start-judging` | Only the assigned external signer can claim through the public route. Hosted workers claim internally. Include in-progress work on resume. |
 | `POST /rounds/{r}/decide` | The assigned judge signs one eligible seat and an explanation. |
 | `GET /rounds/{r}/evidence` | Download the ruleset and template, proposal revisions, endorsements, referenced signed commands, frozen terms, decision and transfer references available so far. |
-| `POST /rounds/{r}/reports` · `GET /rounds/{r}/reports` | The paid winner adds signed spending and results updates. Both contributors can read them. |
+| `POST /rounds/{r}/reports` · `GET /rounds/{r}/reports` | The paid winner publishes signed spending reports. Both contributors can read them in `(published_at, id)` order. |
 | `GET /proposals/{p}/progress` | Return one row per accepted asset. Optionally filter by `asset_id`. Group members have `asset_group_id` and null target and remaining amounts. |
 | `GET /proposals/{p}/progress?by=group` | Return one row per shared goal from `proposal_group_progress`. Do not add these totals to the per-asset amounts. |
 
@@ -458,7 +457,7 @@ For the P1 example, `GET /v1/proposals/P1/progress?asset_id=B1` returns just the
 
 ### Solana example
 
-For a separate Solana USDC round, Alice supplies a source owner, proof of control and payout and refund owners. The network adapter derives each associated token account (ATA) from the owner, mint and token program. Both contributors sign the owner addresses and resolved ATAs. The receiving wallet has one owner and one shared USDC ATA. After both signatures, Alice's `GET /v1/rounds/R3/deposit-instructions` includes the following fields. Addresses, transaction signatures and IDs in these examples are abbreviated.
+For a separate Solana USDC round, Alice supplies a source owner, proof of control and payout and refund owners. The network adapter derives each associated token account (ATA) from the owner, mint and token program. Both contributors sign the owner addresses and resolved ATAs. The receiving wallet has one owner and one shared USDC ATA. After both signatures, Alice's `GET /v1/rounds/R3/deposit-instructions` includes the following fields. Addresses and IDs in these examples are abbreviated.
 
 ```json
 {
@@ -472,13 +471,7 @@ For a separate Solana USDC round, Alice supplies a source owner, proof of contro
 }
 ```
 
-The client selects the intended mint and owner and verifies the resulting destination token account before sending. A transaction hint never substitutes for finalized evidence.
-
-```http
-POST /v1/rounds/R3/deposit-hints
-
-{"tx_id":"5vSolanaSignature…"}
-```
+Alice verifies the mint, owner and destination token account before sending. The scanner discovers her transfer from the receiving account's finalized history. She can check `GET /v1/rounds/R3` for credit without submitting a transaction ID.
 
 ### What the contributors sign
 
@@ -656,7 +649,7 @@ When the second eligible deposit funds a hosted round, enqueue one `hosted_judgi
 
 The first subscription request creates the platform wallet, its provisioning job, slot 0 and the judge association together. If the API returns `202`, poll `GET /me/judge/subscriptions`. Replaying the same key returns the original receipt. When the wallet is ready, submit a new command with a fresh key to accept the current price. Existing ready wallets skip provisioning.
 
-Under the judge lock, return any pending request for the same asset or start a new payment window with a fixed amount and exclusive cutoff. If a previous window is still reserved, return its next available start time. Reuse the [wallet scanner](#subscription-payments) and poll pending requests through the finalized cutoff. Send late payments or unsupported amounts to reconciliation.
+Under the judge lock, return any pending request for the same asset with its original terms. Otherwise, validate the [subscription configuration](#subscription-payments) and start a new payment window with a fixed amount and exclusive cutoff. If a previous window is still reserved, return its next available start time. Poll pending requests through the finalized cutoff. Send late payments or unsupported amounts to reconciliation.
 
 ## 5. Deposits and settlement
 
@@ -688,7 +681,7 @@ Keep network implementations under `internal/payment/networks/` and provider cli
 
 The provider adapter handles credentials, external IDs, pagination, managed broadcasting and status lookups. Translate integer units exactly at its boundary. For example, [Circle transfers](https://developers.circle.com/api-reference/wallets/developer-controlled-wallets/create-developer-transaction-transfer) take a decimal string in whole token units. The `9500000`-unit award becomes `"9.5"` for six-decimal USDC. Use the pinned wallet ID and either the configured token ID or the required network and token address. Reject conflicting metadata and conversions that lose precision.
 
-The network adapter validates evidence from the provider or a separate read-only node or indexer. Use an independent reader if the provider lacks raw receipts, inner instructions, source ownership, finality or contiguous history. A webhook schedules a scan. Provider status, hints and balance changes alone cannot establish a deposit or payout. Preserve the raw references needed for independent verification. Review [LEGAL.md](LEGAL.md), provider eligibility, custody and recovery before real-value use.
+The network adapter validates evidence from the provider or a separate read-only node or indexer. Use an independent reader if the provider lacks raw receipts, inner instructions, source ownership, finality or contiguous history. A webhook can expedite a scheduled scan. Provider status and balance changes alone cannot establish a deposit or payout. Preserve the raw references needed for independent verification. Review [LEGAL.md](LEGAL.md), provider eligibility, custody and recovery before real-value use.
 
 ### Network-specific rules
 
@@ -721,7 +714,9 @@ Normalize 32-byte transaction hashes to lowercase prefixed hex, using Bitcoin's 
 * **EVM and Aptos.** Use the canonical block or committed transaction timestamp in `[collect_from, fund_by)`. Advance the scan through a finalized block or committed version at or beyond the deadline before closing for underfunding.
 * **Solana and Bitcoin.** Sign a future `[first_position, end_position)` interval in slots or block heights. Only Bitcoin requires `confirmations`. Solana uses slots because [block time is an estimate](https://solana.com/docs/rpc/http/getblocktime). Before opening collection, obtain a fresh tip outside the round lock and require it to be below the start. Cancel a missed window. Only instruct payment after both signatures and when the next position can qualify. Scan through `end_position - 1` at the required finality. For skipped Solana slots require evidence of the skip against finalized history. An unavailable block is a gap, never proof of a skip. Store the last produced block reference with the covered slot watermark.
 
-**Observe and credit.** Backfill from at or before wallet creation. Process all receiving addresses in one contiguous per-wallet scan ordered by chain position, transaction order and event index. Lock the round before crediting. Accept one exact payment per authorized seat in the round's asset. The second credit sets `funded_at` and `FUNDED`. Record evidence, classifications and checkpoint together. A hint or wallet balance alone cannot credit a seat. A single BTC transaction may pay both seats via two distinct outputs. Never credit an output twice.
+**Discover deposits.** Workers page through `collecting` rounds in `(collect_from, id)` order. Resume each wallet from its `scan_checkpoints` row or backfill from at or before wallet creation. Restart the sweep after the last page so older rounds continue to receive attention. This runs independently of webhooks and contributor activity.
+
+**Observe and credit.** Process all receiving addresses in one contiguous per-wallet scan ordered by chain position, transaction order and event index. Lock the round and recheck its state and checkpoint before crediting. Accept one exact payment per authorized seat in the round's asset. The second credit sets `funded_at` and `FUNDED`. Record evidence, classifications and checkpoint together. A single BTC transaction may pay both seats via two distinct outputs. Never credit an output twice.
 
 **Close and refund.** Stop issuing instructions at the signed cutoff. Complete both seats’ scans through the applicable time or position cutoff above. Late observation of an eligible deposit still counts. Zero deposits cancels the round. One creates a refund of the entire contribution to that seat's signed refund address, with neither maintenance nor judge fee. Never infer a BTC refund from its inputs. Record unsupported, early, late, excess or otherwise ineligible transfers as exceptions for reconciliation.
 
@@ -746,8 +741,23 @@ Run the `sql` blocks below in order in an empty UTF-8 PostgreSQL 15+ database. T
 | [Evidence](#transfer-evidence-scan-progress-and-deposits) | Asset-specific transfers → deposits and exceptions |
 | [Subscription payments](#subscription-payments) | Dedicated receiving wallet → pending request → paid period |
 | [Settlement](#decisions-exclusive-outcomes-and-payments) | Judge decision or refund → outcome → submissions and payouts |
-| [Progress](#reports-progress-and-audit-trail) | Confirmed awards grouped by proposal and asset, reports and versioned events |
+| [Progress](#reports-progress-and-audit-trail) | Confirmed awards grouped by proposal and asset, signed spending reports and versioned events |
 | [Transitions](#guard-the-financial-transitions) | Cross-table checks before the round changes state |
+
+### Access patterns and indexes
+
+The schema has 45 tables and 9 views. Use the following filters and ordering for common reads. Include the state predicate when using a partial index.
+
+| Access pattern | Query and index |
+| --- | --- |
+| Browse open lobbies or use quick play | Filter `state = 'open'` by ruleset, asset or judge and paginate by `(created_at, id)`. The matching indexes are `open_lobbies`, `open_lobbies_by_asset` and `open_lobbies_by_judge`. |
+| Resume a contributor's rounds | Filter `match_participants` by `identity_id` and join `rounds` on `match_id`. The unique key `(identity_id, match_id)` supports this lookup. The primary key `(match_id, seat)` supports reading both seats. |
+| Discover round wallets to scan | Filter `state = 'collecting'` and page by `(collect_from, id)` using `collecting_rounds`. Track each wallet's scan position separately. |
+| Find judging work | Use `judge_queue` for a signer's funded and in-progress rounds. Use `hosted_judging_queue` for unfinished jobs ordered by `(next_attempt_at, round_id)` and recheck leases under lock. |
+| Read subscriptions or check a renewal | Use `subscriptions_by_judge` for history ordered by newest first. Restrict the overlap check to the same judge and wallet. Use `subscriptions_to_scan` for pending payment discovery. |
+| Read spending reports and audit history | Use `reports_by_round` for one round in `(published_at, id)` order. The event tables use their primary keys to read versions for a lobby or round. |
+
+Compute proposal progress and judge statistics from their views initially. Measure the cost of history aggregation under realistic workloads before introducing daily aggregates or materialized views.
 
 ### Network and provider registry
 
@@ -1406,6 +1416,10 @@ CREATE TRIGGER valid_lobby BEFORE INSERT ON lobbies
 
 CREATE INDEX open_lobbies ON lobbies (ruleset_id, created_at, id)
     WHERE state = 'open';
+CREATE INDEX open_lobbies_by_asset ON lobbies (asset_id, created_at, id)
+    WHERE state = 'open';
+CREATE INDEX open_lobbies_by_judge ON lobbies (judge, created_at, id)
+    WHERE state = 'open';
 CREATE INDEX lobby_expiry ON lobbies (expires_at, id)
     WHERE state IN ('open','review');
 
@@ -1464,7 +1478,7 @@ CREATE TABLE match_participants (
     membership_id  uuid NOT NULL,
     identity_id    signing_id NOT NULL,
     PRIMARY KEY (match_id, seat),
-    UNIQUE (match_id, identity_id),
+    UNIQUE (identity_id, match_id),
     UNIQUE (match_id, seat, identity_id),
     FOREIGN KEY (match_id, lobby_id) REFERENCES matches (id, lobby_id),
     FOREIGN KEY (membership_id, lobby_id, seat, identity_id)
@@ -1558,6 +1572,8 @@ CREATE TABLE rounds (
 
 CREATE INDEX provision_deadlines ON rounds (provision_by)
     WHERE state = 'provisioning';
+CREATE INDEX collecting_rounds ON rounds (collect_from, id)
+    WHERE state = 'collecting';
 CREATE INDEX judge_queue ON rounds (judge, funded_at, id)
     WHERE state IN ('funded','judging') AND hold_reason IS NULL;
 
@@ -1681,15 +1697,6 @@ A populated `hold_reason` pauses the recorded phase. Expose both in API response
 Store each finalized movement once. The adapter validates each canonical network transaction ID and event position and stores the decoded proof and locator in `evidence`. For SPL, sender and recipient are owners, with actual token accounts in separate fields. Depth applies only to Bitcoin. A cursor covers one contiguous finalized scan of all receiving addresses of one platform wallet. Record the block height, slot or ledger version and canonical reference, with time when available. Begin before the wallet's earliest possible payment. Keep pending observations separate and reconcile contradictory history before advancing.
 
 ```sql
-CREATE TABLE deposit_hints (
-    round_id       uuid NOT NULL,
-    seat           seat_no NOT NULL,
-    tx_id          chain_ref NOT NULL,
-    received_at    timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (round_id, seat, tx_id),
-    FOREIGN KEY (round_id, seat) REFERENCES round_authorizations
-);
-
 CREATE TABLE finalized_transfers (
     id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     asset_id       uuid NOT NULL,
@@ -1782,15 +1789,21 @@ CREATE TRIGGER valid_deposit BEFORE INSERT ON deposits
 
 ### Subscription payments
 
-The same `judge_subscriptions` row records the payment request and the resulting prepaid period. Only the configured USDC asset and amount are available at launch. This version uses a timestamp-based EVM route for subscriptions. Extend the window rules before offering position-based assets for subscription collection. Round support remains independent.
+One `judge_subscriptions` row records the payment request and the resulting prepaid period. At launch the service reads one subscription price from application configuration. For example, `BaseUSDC` denotes the registry UUID for six-decimal USDC on Base.
+
+```go
+var JudgeSubscription = SubscriptionOffer{
+    AssetID:       BaseUSDC,
+    AmountUnits:   5_000_000,
+    DurationHours: 720,
+}
+```
+
+The service checks the exact asset, network, enabled payment route, positive base-unit price and fixed 720-hour term before issuing a request. Reject missing or invalid configuration and conflicting client values. Only the service may insert requests. It copies `asset_id` and `amount_units` from configuration. A price change applies to new requests only. The scanner always compares the transfer with the amount and asset stored on the request.
+
+PostgreSQL enforces the wallet association, verified address, payment window, matching finalized transfer and 720-hour period. Subscription collection uses a timestamp-based EVM route. Extend the window rules before accepting position-based assets for subscriptions. Round support remains independent.
 
 ```sql
-CREATE TABLE subscription_offers (
-    asset_id       uuid PRIMARY KEY REFERENCES assets,
-    amount_units   asset_amount NOT NULL CHECK (amount_units > 0),
-    enabled        boolean NOT NULL DEFAULT false
-);
-
 CREATE TABLE judge_subscriptions (
     id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     judge_id       uuid NOT NULL,
@@ -1821,6 +1834,7 @@ CREATE UNIQUE INDEX one_pending_subscription ON judge_subscriptions (judge_id, a
     WHERE status = 'pending';
 CREATE INDEX subscriptions_to_scan ON judge_subscriptions (payment_by, wallet_id)
     WHERE status = 'pending';
+CREATE INDEX subscriptions_by_judge ON judge_subscriptions (judge_id, created_at DESC);
 
 CREATE FUNCTION check_subscription() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
@@ -1830,17 +1844,17 @@ BEGIN
       WHERE id = NEW.judge_id AND mode = 'external' FOR UPDATE;
     IF TG_OP = 'INSERT' THEN
         IF NEW.status <> 'pending' OR NOT EXISTS (
-            SELECT 1 FROM subscription_offers o
-            JOIN wallets w ON w.asset_id = o.asset_id
+            SELECT 1 FROM wallets w
             JOIN wallet_provisioning p ON p.wallet_id = w.id
             JOIN wallet_addresses a ON a.wallet_id = w.id
-            WHERE o.enabled AND o.asset_id = NEW.asset_id AND o.amount_units = NEW.amount_units
-              AND p.wallet_id = NEW.wallet_id AND p.family = 'evm'
+            WHERE w.id = NEW.wallet_id AND w.asset_id = NEW.asset_id
+              AND p.purpose = 'subscription' AND p.family = 'evm'
               AND p.state = 'succeeded' AND w.retired_at IS NULL
               AND a.id = NEW.wallet_address_id AND a.verified_at IS NOT NULL
         ) OR EXISTS (
-            SELECT 1 FROM judge_subscriptions x WHERE x.wallet_id = NEW.wallet_id
-            AND x.created_at < NEW.payment_by AND NEW.created_at < x.payment_by
+            SELECT 1 FROM judge_subscriptions x
+            WHERE x.judge_id = NEW.judge_id AND x.wallet_id = NEW.wallet_id
+              AND x.created_at < NEW.payment_by AND NEW.created_at < x.payment_by
         ) THEN RAISE EXCEPTION 'invalid or overlapping subscription request'; END IF;
         RETURN NEW;
     END IF;
@@ -2035,10 +2049,12 @@ CREATE TRIGGER valid_payout BEFORE INSERT OR UPDATE ON payouts
 
 ### Reports, progress and audit trail
 
+The paid winner signs a `report` command describing spending and results. Verify the award is confirmed, then write the authorization, `round_spending_reports` row and a `round_events` entry in one transaction. The event records publication and the report ID. Keep the report text and signature accessible through the report and its authorization. The API continues to serve `/rounds/{r}/reports`.
+
 Start with the accepted asset targets and left join matching seats and awards. Compute shared progress from these per-asset rows, never from provider operations. For a grouped asset the individual target and remaining amount are null. This keeps zero-award rows, ignores other assets and excludes refunds, fees and pending instructions. Count awards once even if a fee is still pending. Progress measures delivered awards, including the winner's own share. The paid winner can submit reports even if the work failed.
 
 ```sql
-CREATE TABLE round_reports (
+CREATE TABLE round_spending_reports (
     id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     round_id       uuid NOT NULL,
     seat           seat_no NOT NULL,
@@ -2055,6 +2071,8 @@ CREATE TABLE round_reports (
     FOREIGN KEY (authorization_id, signer, action)
         REFERENCES authorizations (id, signer, action)
 );
+
+CREATE INDEX reports_by_round ON round_spending_reports (round_id, published_at, id);
 
 CREATE VIEW proposal_progress AS
 SELECT t.proposal_id, t.asset_id, s.symbol, n.identifier AS network, s.decimals,
@@ -2308,7 +2326,7 @@ BEGIN
     FOREACH rel IN ARRAY ARRAY['proposal_revisions','proposal_targets','proposal_group_targets',
         'match_participants','endorsements','payment_instructions','round_terms',
         'round_authorizations','finalized_transfers','deposits','decisions','outcomes',
-        'round_reports','judge_subscription_wallets','lobby_events','round_events']
+        'round_spending_reports','judge_subscription_wallets','lobby_events','round_events']
     LOOP
         EXECUTE format('CREATE TRIGGER preserve_history BEFORE UPDATE OR DELETE ON %I
                         FOR EACH ROW EXECUTE FUNCTION reject_history_edit()', rel);
@@ -2353,11 +2371,14 @@ Run the race cases with two independent connections against the same database. P
 | Open registration and standard amounts | Concurrent discoveries of one ERC-20 share an ID. Reject disabled, suspended, unsupported, illiquid market-only and transfer-tax assets. A manual token needs explicit approval. Reject below-floor amounts, 2.50 USDC, fractions and client-defined terms. |
 | Concurrent template resolution | Two 5 USDC requests under one template and asset obtain one ruleset even with different judges. A price review changes new offers only. An existing lobby keeps its amount. |
 | Reused or misdirected evidence | An old message with a different action, deployment, subject, signer or nonce fails. Reusing a receipt for a different request fails. A judge command cannot authorize a contributor seat. Attempts to update or delete evidence fail. |
-| Round authorization links | Wrong match, wrong seat, wrong signer, expired before acceptance or wrong action cannot open collection. Two valid links permit deposits and a winner report still requires the winning seat. |
+| Round authorization links | Wrong match, wrong seat, wrong signer, expired before acceptance or wrong action cannot open collection. Two valid links permit deposits. |
+| Automatic deposit discovery | Send funds with no follow-up API call and suppress webhooks. The next sweep finds the finalized transfer. Restart from the checkpoint and verify that replay never credits a seat twice. |
+| Spending reports | Reject a report before award confirmation or from the losing seat. A successful retry returns the original report ID. Verify one immutable signed report and one publication event. |
 | Wallet boundaries | Reject external provisioning, reused round wallets, an address from another wallet, a subscription job as a round wallet and mismatches of asset, route, custody or network. Retirement never permits reuse. |
 | Judge selection | Explicit, trusted-list and random paths exclude suspended, unavailable, unpaid external, wrong-asset and participant identities. No match silently replaces the advertised judge. Recheck at promotion. |
 | Registration and address changes | Discover a judge before the first ruleset and list them once after adding denominations. Require fresh authorization for a profile edit or wallet change. Reject a stale address, wrong signer or modified token account. A disable blocks future selection. Replacement after signing cannot redirect the payment. |
 | Hosted assignment | Public registration cannot claim hosted mode. A hosted signer requires no subscription or registered payout. Queue once on funding. A stale lease loses. The same treasury receives two independently evidenced fees. |
+| Configured subscription price | Reject missing pricing and client overrides. Issue a request at 5 USDC, then raise the configured price. The existing request still accepts exactly 5 USDC and the next request uses the new price. |
 | Pending subscription | Concurrent requests create one pending window. Wrong beneficiary, wrong asset, wrong amount, reused transfer or simultaneous round credit fails. No expiry until a complete finalized scan. |
 | Early renewal | Two valid payments in distinct windows yield 1,440 hours. An identical retry cannot extend coverage twice. After lapse, restart from acceptance. Existing rounds survive expiration. |
 | Decision and progress | Reject a mismatched judge or missing fee. A 10 USDC round adds 10 USDC to the judge's history and 9.50 USDC to the winner's progress upon award confirmation. Test the exact 720-hour boundary and separate networks. |
@@ -2383,6 +2404,10 @@ Use two provider fixtures with different identifiers for the same network. Exerc
 | Additional EVM network | Register another tested chain without editing the match state machine. A pending Arbitrum spend cannot require cancellation or acceleration. |
 | Grouped USDC goal | Two eligible wins on different networks add once each. Reject an unlisted network, incompatible decimals, mixed environments or a second target for the same asset. Adding a group member later leaves the signed list unchanged. |
 | Settlement and fees | Test both outcomes with native and token assets. Fee funding, sponsorship and account setup never decrement a signed award or full refund. |
+
+### Query plan checks
+
+Load representative active and historical data in a disposable database, run `ANALYZE` and inspect `EXPLAIN (ANALYZE, BUFFERS)` for the [common reads](#access-patterns-and-indexes). Test selective lookups by asset, judge, contributor and round, then page through active collections. Check rows visited, sorting and latency as completed rounds and expired subscriptions accumulate. For the renewal test include both the judge and wallet predicates, and cover an adjacent window as well as an overlapping one.
 
 ### Install the schema
 
