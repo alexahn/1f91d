@@ -335,3 +335,96 @@ During development, we should measure the gas consumption of three distinct oper
 Circle also provides a [transaction fee estimation API](https://developers.circle.com/api-reference/wallets/developer-controlled-wallets/create-transfer-estimate-fee) that we can incorporate into our pricing logic.
 
 The most important question for our architecture is ultimately whether the convenience of Gas Station justifies deploying two new smart contracts for every round. At a $5 minimum contribution on Base, the preliminary economics look promising.
+
+---
+
+# Implementation Plan for Circle Gas Station and Treasury Conversion
+
+**Settle each round in its original asset. Use Circle Gas Station for eligible transfers. Convert earned maintenance fees in a separate treasury worker only after settlement.** Start with Circle-issued USDC on Base. This first release needs neither a standing ETH operating wallet nor a swap service.
+
+This is a proposed change to [Architecture 3](ARCHITECTURE3.md#network-fees-and-minimum-contributions). Its current schema still requires native gas quotes for automatic ERC-20 admission. The rollout below includes that migration.
+
+## 1. Choose when to convert
+
+| Approach | Benefit | Cost or failure mode |
+|---|---|---|
+| Swap during payout | Locks in proceeds sooner if the swap succeeds | Each payout needs its own quote and potentially an approval. An unavailable exchange can leave the round partially settled. |
+| Swap each fee immediately after settlement | Reduces exposure to price changes while keeping payout independent | Small trades can cost too much or fall below the provider minimum. |
+| Periodically swap collected fees | Shares fixed costs across rounds and lets the platform wait out an exchange outage | The treasury holds the asset between receipt and sale. A larger order can have worse price impact. |
+
+Use the third approach by default. A volatile asset can trigger an earlier run of the same worker. There is no reason to swap USDC into itself. If a route requires immediate conversion for economic safety, keep that route closed until the treasury can handle it.
+
+## 2. Set up sponsored settlement on Base
+
+1. Start in [development on Base Sepolia](ENVIRONMENTS.md#1-application-environments). Pin the [Circle-issued USDC contract](https://developers.circle.com/stablecoins/usdc-contract-addresses) separately for testnet and mainnet. Use two fresh [developer-controlled smart contract accounts](https://developers.circle.com/wallets/gas-station/send-a-gasless-transaction) per round. Keep the maintenance destination under separate treasury authority.
+2. Verify testnet sponsorship. For mainnet, configure billing and activate the network's default [Gas Station policy](https://developers.circle.com/wallets/gas-station/policy-management). Eligible [transfer requests](https://developers.circle.com/api-reference/wallets/developer-controlled-wallets/create-developer-transaction-transfer) are sponsored automatically. Contributors cover their own deposits.
+3. Set daily spend and operation limits. Apply an application limit to every [estimated transfer fee](https://developers.circle.com/api-reference/wallets/developer-controlled-wallets/create-transfer-estimate-fee), including the first transfer from each wallet. Circle's per-transaction policy limit exempts that first operation, which may also pay for [account deployment](https://developers.circle.com/wallets/signing-apis).
+4. Reserve spending capacity locally for all open obligations before admitting another round. Budget the more expensive of full settlement and a full single-seat refund, including deployment, retries and a safety margin. Prioritize these obligations over treasury trades. Local reservations cannot guarantee future sponsorship.
+
+Circle [bills sponsored network costs in USD plus 5% and applicable taxes](https://help.circle.com/support/en/developer-services-product-fee-schedule?id=kb_article_view&sysparm_article=KB0010546). Keep a funded payment method and a fiat reserve through the billing cycle. Selling fees to USDC does not pay the invoice automatically. Arrange any USDC-to-fiat conversion separately.
+
+## 3. Keep exchange out of the payout path
+
+For two contributions of 100 XYZ on a future sponsored route, use the existing [award settlement](ARCHITECTURE3.md#award-settlement) flow.
+
+```text
+Wallet B ─── 100 XYZ ───► Wallet A (now 200 XYZ)
+                              ├── 190 XYZ ──► Winner
+                              ├──   6 XYZ ──► Maintenance treasury
+                              └──   4 XYZ ──► Judge
+```
+
+Confirm consolidation before paying out. Verify the four movements independently and mark the round `COMPLETED` once every required transfer is final. A hosted judge's 2% remains a separate payment even if the destination matches the treasury. A lone qualifying deposit gets a full refund from its own wallet. The platform pays for the refund and earns no maintenance fee.
+
+After collection opens, never make an award or refund depend on a market price, exchange quote or treasury sale. Continue verifying authorization, destinations, balances and safe execution. If a swap provider is offline, settlement proceeds as usual.
+
+## 4. Change admission and route selection
+
+- **Sponsorship.** Record the selected funding mode on the pinned route. Require a verified account type, network, billing status, working policy and coverage for every required operation. Make the operating wallet optional only for verified sponsored routes. Keep separate funding rules for Bitcoin and other unsupported routes.
+- **Economics.** Keep the [final admission check before collection](PRICING.md#3-when-should-the-entry-gate-occur). For XYZ on a sponsored route, check the contribution's realizable USDC value and obtain a fresh quote for selling exactly the 3% fee into approved USDC on the same chain. Two 100 XYZ shares require a 6 XYZ fee quote. A future batch cannot justify an unviable individual fee. Admission never executes a trade.
+- **USDC exception.** When the input is the exact approved settlement USDC, use the fee amount directly. Skip both same-asset swap requests. Retain contract, transfer, valuation, peg and cost checks. For two 5 USDC shares the fee budget is 0.30 USDC. Compare that amount with sponsorship, wallet, conversion and other expected costs plus the safety margin in consistent units. Use a current USDC/USD rate when translating dollar costs.
+- **Migration.** Update [ERC-20 admission](ERC-20.md#required-exchange-quote-for-automatic-admission) and the [`finish_verification()` trigger](ARCHITECTURE3.md#verification-evidence-and-eligible-routes) together. Replace the unconditional `buy_asset = 'native'` check with evidence tied to the route, policy version and exact target asset ID. Require either a valid USDC quote, verified same-asset evidence or the existing native quote for a self-funded route. Validate units, costs and expiry in each branch. Advance the policy version and reverify new admissions without changing signed obligations.
+
+## 5. Add a treasury worker before enabling non-USDC assets
+
+For the USDC pilot, report confirmed maintenance payouts directly from `payouts`. Before accepting other assets, implement `internal/treasury` in the Go monolith as a scheduled worker with its own spending permissions. The round signer can only fulfill signed round payments. The treasury signer can only spend earned inventory from approved treasury wallets. Keep USDC balances separate by network and environment. Bridging and bank withdrawals are separate operations.
+
+| Proposed record | Invariant |
+|---|---|
+| `treasury_receipts` | One row per confirmed `maintenance_fee` payout from a completed round, unique on `payout_id`. Record the original asset, exact units, treasury wallet, network and finalized transfer. USDC is already in the target asset. |
+| `treasury_conversions` | One order per reserved batch with input and output asset IDs, exact input, minimum output, deadline, operation references, state and actual proceeds. |
+| `treasury_allocations` | Link each order to the receipt units it reserves or consumes. Concurrent jobs cannot reserve or sell the same units twice. |
+
+A reconciliation scan can discover confirmed receipts after a crash. Never infer saleable inventory from the wallet balance alone. Exclude participant funds, unexpected deposits, judge fees and subscriptions.
+
+1. **Select.** Start with an hourly scan. Group available receipts by environment, network, treasury wallet and exact token contract. Skip USDC and empty groups. Trigger a quote at a configurable minimum batch value, maximum holding time or exposure limit. Select only the oldest eligible units up to the order cap. A time limit triggers review if a safe sale is unavailable.
+2. **Reserve.** In a short database transaction, lock the selected receipts and commit an order with its allocations. Release locks before external calls. Reconcile actual wallet balances against the reserved inventory.
+3. **Quote and execute.** For EVM routes, test [0x AllowanceHolder](https://docs.0x.org/evm/0x-swap-api/guides/swap-tokens-with-0x-swap-api) with the treasury account as taker. Verify chain, contracts, spender, recipient, amounts and transaction data. Limit approvals to the required amount and approved spender. Obtain a fresh executable quote after any required approval. Require acceptable net USDC proceeds after slippage and costs. Split or defer an expensive batch. Test sponsorship for both approvals and [contract execution](https://developers.circle.com/api-reference/wallets/developer-controlled-wallets/create-developer-transaction-contract-execution) separately before enabling this route. Transfer sponsorship alone proves neither.
+4. **Reconcile.** Persist a distinct durable ID for each approval and swap before dispatch. Verify finalized token debits and USDC credits before consuming the allocations. If submission times out, keep the reservation and reconcile that operation before retrying. Release inventory only after proving it was never spent. A failed trade leaves completed rounds untouched.
+
+For example, ten settled rounds earning 6 XYZ each produce up to 60 XYZ for one swap. Set the minimum batch size from observed fixed costs. If approval and execution cost $0.05 in total and the proposed fixed-cost ceiling is 1% of proceeds, wait for at least $5 of quoted output. These are illustrative values. Check the 60 XYZ quote for price impact independently and use smaller orders if needed. Exposure limits can pause new XYZ admissions while existing payouts continue.
+
+## 6. Handle outages and measure margin
+
+| Event | Required action |
+|---|---|
+| Sponsorship becomes unavailable | Pause new collection on the affected route and stop discretionary trades. Keep scanning and reconciling funds. Alert operators, restore billing or policy capacity, then resume unresolved payments using their original IDs. |
+| A funded payment cannot wait for restoration | Use a separately authorized, tested emergency funding procedure for the pinned wallet, if available. It may require sourcing native gas. Otherwise keep the payment on hold and escalate. Never reduce the signed amount or switch wallets silently. |
+| Swap unavailable or quote expired | Leave the fee in the treasury. Requote when eligible and alert on age or exposure limits. Never reopen the round. |
+| Gas data incomplete | Keep the cost unknown and reconcile it. Missing data cannot establish zero cost. |
+
+The trade-off in removing a standing operating wallet is that a sponsorship outage can delay payouts. Decide and test the recovery path before accepting live deposits. Do not assume a provider capability flag guarantees funds.
+
+Use [Circle's outbound notifications](https://developers.circle.com/api-reference/wallets/common/transactions-outbound) and [transaction expenses](MARGIN.md#tracking-transaction-expenses-and-reconciling-circle-gas-station-invoices) to compare estimated and observed costs. Deduplicate each charged operation, including failed operations. Reconcile against invoices without adding the invoice twice. Report unsold fees at a timestamped reference value and realized proceeds separately. Use allocations to distribute conversion expenses and proceeds across receipts. Do not record the sale of previously recognized fees as a second fee.
+
+## 7. Rollout and acceptance tests
+
+| Stage | Evidence required to proceed |
+|---|---|
+| Fixtures and schema | Test sponsored USDC, sponsored XYZ and direct gas funding. Reject wrong contracts, stale evidence and insufficient fees. Simulate duplicate webhooks, competing workers, quota exhaustion and a timeout after submission. |
+| Base Sepolia | Start both round wallets with zero ETH. Settle two 5 test USDC shares into 9.50, 0.30 and 0.20 USDC. Test a full 5 USDC refund from either seat. Verify first-use costs, sponsorship and zero exchange calls. |
+| Base mainnet, USDC only | After the project's [launch review](LEGAL.md#what-needs-review-before-launch), validate a controlled low-value settlement and refund. Reconcile observed fees with actual billing, confirm alerting and exercise the recovery procedure. Replace preliminary cost assumptions with measured limits. |
+| First non-USDC asset | Test the swap on a fork, then validate a small sponsored approval and sale from a treasury account. Demonstrate that two fees can be converted once, a failed conversion leaves both payouts final and USDC proceeds reconcile to the source receipts. |
+| Additional networks | Verify the account type, sponsorship, destination setup, fee estimates, USDC contract and treasury execution independently. Enable only the routes that pass. |
+
+Keep separate controls for new admissions and treasury conversions. Disabling either must leave monitoring, reconciliation, awards and refunds operational.
