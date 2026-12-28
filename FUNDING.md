@@ -366,7 +366,7 @@ This makes it possible to settle supported USDC rounds without maintaining ETH b
 
 ## 5. The two-wallet complication
 
-Our current [ARCHITECTURE3.md](ARCHITECTURE3.md#L838) requires wallet 2 to transfer its **exact contribution** into wallet 1.
+The [award settlement rules](ARCHITECTURE3.md#award-settlement) require wallet 2 to transfer its **exact contribution** into wallet 1.
 
 If wallet 2 contains exactly 25 USDC and needs 0.005 USDC to cover consolidation, it cannot transfer the full 25 USDC using its own balance.
 
@@ -433,3 +433,194 @@ platform_fee_net
 Record each expense in its actual currency, with a separate valuation where necessary.
 
 **Ultimately, I would eliminate the requirement for a separate operating wallet per network.** Each network adapter should determine how to pay transaction fees, while the platform's 3% maintenance revenue funds those expenses across all rounds.
+
+---
+
+# Paying Gas for ERC-20 Transfers on Ethereum
+
+Saved the previous response to [FUNDING.md](FUNDING.md#L298) under **Funding Network Transaction Costs from the Platform Fee**.
+
+And yes, your understanding is correct. **Every ERC-20 transfer on Ethereum incurs a transaction fee paid in ETH**, regardless of which token is being transferred. [Ethereum gas documentation](https://ethereum.org/en/developers/docs/gas/)
+
+| Token transferred | Network | Gas currency |
+|---|---|---|
+| USDC | Ethereum | ETH |
+| USDT | Ethereum | ETH |
+| DAI | Ethereum | ETH |
+| Arbitrary ERC-20 | Ethereum | ETH |
+| USDC | Base | ETH |
+| USDC | Polygon PoS | POL |
+| USDC | Solana | SOL |
+
+## How this would work for 1F91D
+
+Suppose we have a round using an arbitrary ERC-20 token called XYZ on Ethereum.
+
+```text
+Ethereum Operating Wallet (ETH)
+    │
+    ├── ETH for gas ──► Wallet A (25 XYZ)
+    └── ETH for gas ──► Wallet B (25 XYZ)
+```
+
+The operating wallet supplies ETH for consolidation, payouts and refunds. Each round wallet spends that ETH to execute its outgoing transactions.
+
+We could maintain **one operating wallet per network, shared across all supported tokens**.
+
+```text
+Ethereum Operating Wallet (ETH)
+    ├── USDC rounds
+    ├── USDT rounds
+    ├── DAI rounds
+    └── XYZ rounds
+```
+
+## Do we absolutely need an operating wallet?
+
+Only if we manage gas funding ourselves. A compatible [ERC-4337 paymaster](https://eips.ethereum.org/EIPS/eip-4337) or gas sponsorship provider can handle the ETH payment on our behalf.
+
+For arbitrary ERC-20 support, however, I would retain the operating wallet capability because we cannot assume every token will support token-based gas reimbursement.
+
+There is also an important economic consideration. If we collect our 3% platform fee in XYZ but pay transaction expenses in ETH, we must have a way to convert enough XYZ into ETH to replenish our operating balance. An illiquid token could generate substantial nominal platform revenue while continuously depleting our ETH reserves.
+
+---
+
+# Self-Sustaining Round Payouts
+
+**Every transaction should be self-sustaining.** For 1F91D, the goal is for each successful round’s 3% maintenance fee to cover every transaction the platform pays for on that round, including the cost of converting the fee into spendable gas. Measure this across the entire round, even when several transactions precede the fee payment.
+
+## How to tell whether a round pays for itself
+
+Before accepting a contribution amount on a network, estimate what the treasury can obtain for **the actual 3% fee**. Use a fresh quote for that quantity and account for price impact, slippage and conversion expenses. Compare the proceeds and costs in the same currency on the same network.
+
+```text
+Net proceeds from the platform fee
+    = minimum expected proceeds from selling the fee
+    − conversion costs outside the quote
+
+Target for each successful round
+    net proceeds ≥ setup + monitoring + gas provisioning
+                 + consolidation + payouts + provider charges
+```
+
+Count each expense once. For example, exclude swap fees already reflected in the quoted output. If the fee already arrives in the gas currency, use the fee amount directly. If a sponsor bills the platform, include that bill in the cost comparison.
+
+Suppose two seats each contribute 100 XYZ on Ethereum. The winner receives 190 XYZ, the judge receives 4 XYZ and the treasury receives 6 XYZ. If selling 6 XYZ would yield at least 0.0012 ETH after conversion costs and the round costs 0.0010 ETH, it covers its costs with 0.0002 ETH left. These figures are illustrative. A quoted price for one XYZ alone cannot establish that the treasury can sell six.
+
+If the fee cannot cover the expected costs, raise the minimum contribution or pause new rounds for that asset and route. Check actual proceeds and expenses after settlement. Honor existing signed payouts even when costs rise or a quote expires.
+
+## Funding the transactions before the fee arrives
+
+Follow the [network fee policy in Architecture 3](ARCHITECTURE3.md#network-fees-and-minimum-contributions). Use sponsorship or a funded network operating wallet to pay costs when due. The treasury receives the full 3% in the round asset. Convert only earned platform fees and replenish the network reserve. Keep the winner’s 95%, the judge’s 2% and any full refund intact.
+
+A round with only one qualifying deposit earns no fee. Seed the reserve before opening collection, then replenish it from successful rounds to cover refunds, failed attempts and unexpected costs. Track these expenses separately so the platform can check whether a network remains sustainable across all rounds.
+
+## Networks and gas currencies
+
+The [Architecture 3 deployment targets](ARCHITECTURE3.md#network-coverage) include **11 Circle networks using 7 distinct gas currencies**. Bitcoin adds a separate provider route and BTC, bringing the planned total to **12 networks and 8 currencies**. These counts exclude testnets and signing-only integrations.
+
+| Gas or miner fee currency | Networks | Count |
+|---|---|---:|
+| ETH | Ethereum, Base, Optimism, Unichain, Arbitrum One | 5 |
+| POL | Polygon PoS | 1 |
+| AVAX | Avalanche C-Chain | 1 |
+| MON | Monad | 1 |
+| USDC | Arc | 1 |
+| SOL | Solana | 1 |
+| APT | Aptos | 1 |
+| BTC | Bitcoin | 1 |
+
+Track balances by network. For example, Ethereum and Base both use ETH, but ETH held on Ethereum cannot pay a Base transaction directly. [Circle’s native token registry](https://developers.circle.com/wallets/tokens#native-token-ids) identifies the separate balances.
+
+## Converting earned ERC-20 fees with Circle
+
+Circle’s [App Kit Swap](https://docs.arc.io/app-kit/swap) and standalone `@circle-fin/swap-kit` provide a server-side TypeScript interface for supported exchanges. For an Ethereum fee in XYZ, request a same-chain quote with the verified XYZ contract as `tokenIn` and `NATIVE` as `tokenOut` for ETH. [Token and network support](https://docs.arc.io/app-kit/references/supported-blockchains) depends on the adapter and available liquidity. An arbitrary contract address does not guarantee a trade.
+
+1. During [ERC-20 verification](ARCHITECTURE3.md#automated-erc-20-verification), use `estimateSwap()` for the fee amount without executing a trade. Check the minimum output and [fees](https://docs.arc.io/app-kit/concepts/swap-fees), including gas for any approval and the swap itself.
+2. After the treasury receives the fee, refresh the quote. Execute an approved [same-chain swap](https://docs.arc.io/app-kit/quickstarts/swap-tokens-same-chain) with `swap()` only if the minimum output is acceptable. The treasury needs gas or sponsorship to make that trade.
+3. Reconcile the actual native currency received against the operating reserve. When batching fees from several rounds of the same asset on the same network, allocate proceeds and costs back to each round.
+
+Circle’s [CCTP source swap REST API](https://developers.circle.com/cctp/source-swap) delivers USDC on another blockchain. For the Ethereum example, the treasury needs ETH on Ethereum.
+
+---
+
+# Gas Currencies and Platform Fee Conversion with Swap Kit
+
+Saved the previous response to [FUNDING.md](FUNDING.md#L439) and added a new section titled [Self-Sustaining Round Payouts](FUNDING.md#L488) documenting the principle and proposed implementation.
+
+## 1. How many networks and gas currencies?
+
+Our current [ARCHITECTURE3.md](ARCHITECTURE3.md#network-coverage) targets **12 networks and 8 distinct gas currencies**, including Bitcoin.
+
+| Gas currency | Networks | Count |
+|---|---|---:|
+| ETH | Ethereum, Base, Optimism, Unichain, Arbitrum One | 5 |
+| POL | Polygon PoS | 1 |
+| AVAX | Avalanche C-Chain | 1 |
+| MON | Monad | 1 |
+| USDC | Arc | 1 |
+| SOL | Solana | 1 |
+| APT | Aptos | 1 |
+| BTC | Bitcoin | 1 |
+| **Total** | | **12** |
+
+Circle covers 11 of these target networks and 7 gas currencies. Bitcoin requires a separate provider.
+
+Although five networks use ETH, each requires its own network-specific gas balance or sponsorship arrangement.
+
+## 2. Does Circle have a conversion API?
+
+**Yes. Circle offers [Swap Kit](https://docs.arc.io/app-kit/swap)**, available through its App Kit SDK or the standalone `@circle-fin/swap-kit` package.
+
+It provides two particularly useful methods.
+
+| Method | Purpose |
+|---|---|
+| `estimateSwap()` | Obtain a conversion quote without executing a transaction. |
+| `swap()` | Execute the conversion. |
+
+It supports native currencies and tokens with sufficient liquidity, including tokens specified by contract address. Availability depends on the network, wallet adapter and trading liquidity.
+
+[Supported blockchains and tokens](https://docs.arc.io/app-kit/references/supported-blockchains)
+
+This is a TypeScript SDK. I haven't verified an equivalent general-purpose REST endpoint for same-network conversions.
+
+## 3. How this could work for 1F91D
+
+Suppose Alice and Bob each contribute 100 XYZ on Ethereum.
+
+```text
+Round pool              200 XYZ
+    ├── Winner          190 XYZ
+    ├── Judge             4 XYZ
+    └── Platform          6 XYZ
+            │
+        Circle Swap Kit
+            │
+           ETH
+            │
+    Ethereum operating wallet
+```
+
+We could periodically convert accumulated platform fees into ETH, reducing the conversion overhead associated with individual rounds.
+
+## 4. The fundamental principle
+
+> **Every transaction should be self-sustaining. Each successful round's platform fee should cover all transaction expenses incurred by the platform in executing that round.**
+
+I would incorporate this into our existing ERC-20 verification process.
+
+Before approving a denomination, verify that the realizable value of the 3% platform fee covers:
+
+- Wallet provisioning
+- Gas funding
+- Consolidation
+- Award and fee distribution
+- Token conversion costs
+- Provider charges
+
+If the economics fail, increase the minimum contribution or suspend that denomination.
+
+We would still maintain operating reserves for refunds, failed transactions and temporary gas price increases.
+
+**The important implication is that token liquidity becomes a fundamental eligibility requirement for supporting arbitrary ERC-20 tokens sustainably.** A token could have a substantial quoted market value while generating insufficient realizable revenue to replenish our gas reserves.

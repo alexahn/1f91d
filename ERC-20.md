@@ -27,6 +27,9 @@ Token registration request
     Economic verification
            │
            ▼
+    Quote the 3% platform fee
+           │
+           ▼
     Eligibility decision
            │
            ▼
@@ -219,7 +222,7 @@ I'd evaluate the following.
 | Estimated liquidation value | Evaluate the realizable value of a contribution |
 | Settlement costs | Determine whether the denomination is economical |
 
-We could request exchange quotes without executing any swaps.
+Check the value of the contribution and the cost of settling the round separately. Request quotes without signing, approving or executing any swaps.
 
 For example, suppose 100 XYZ has a reported market value of 10 USDC.
 
@@ -228,15 +231,32 @@ For example, suppose 100 XYZ has a reported market value of 10 USDC.
 | Reported value | 10 USDC | 10 USDC |
 | Estimated exchange proceeds | 9.97 USDC | 0.84 USDC |
 | Minimum required | 5 USDC | 5 USDC |
-| Economic eligibility | Pass | Fail |
+| Contribution value check | Pass | Fail |
 
 This gives us additional evidence of realizable value. Exchange quotes can themselves be unreliable, so we should consider liquidity, price history and independent references together. [Chainlink's market data guidance](https://docs.chain.link/data-feeds/selecting-data-feeds#liquidity-and-its-distribution) discusses these risks.
 
-Community currencies with limited external liquidity could follow our separately approved [manual valuation policy](DENOMINATIONS.md#currencies-without-reliable-exchange-rates).
+### Required exchange quote for automatic admission
+
+**Automatically admit an ERC-20 contribution amount only when a fresh exchange quote shows that the 3% platform fee can cover the round's costs.** Apply this check separately to each network, token contract, payment provider route and contribution amount. Keep all contract, transfer, settlement, refund and valuation checks.
+
+1. Compute the exact fee on both contributions using the [ruleset calculation](ARCHITECTURE3.md#templates-and-rulesets). For two 100 XYZ contributions, request a quote to sell **6 XYZ**. A price for one token, the whole contribution or a future batch of fees cannot establish viability.
+2. Ask an approved [exchange provider](EXCHANGE.md) for a route from the verified token contract to the **native gas currency on the same network**. Require available liquidity, a minimum output after slippage and a validity deadline. Verify the pair, chain, exact input, treasury compatibility and consistency with independent market data. An indicative price alone is insufficient.
+3. Express all costs in the gas currency's base units. Subtract approval, swap and other conversion expenses outside the quoted minimum exactly once. The remaining proceeds must cover wallet setup, monitoring, gas provisioning, consolidation, payouts and provider charges. Include sponsorship charges when applicable. Keep a separate reserve for full refunds, which earn no fee.
+
+For example, the same 6 XYZ fee on Base could produce either result. These amounts are illustrative.
+
+| Minimum ETH output | Additional conversion costs | Round costs | Decision |
+|---:|---:|---:|---|
+| 0.0012 ETH | 0.0002 ETH | 0.0010 ETH | Pass at break-even |
+| 0.0011 ETH | 0.0002 ETH | 0.0010 ETH | Exclude this amount |
+
+Missing, expired, mismatched or uneconomical quotes block automatic admission for the affected amount and route. Record the reason and retry transient failures. If no amount qualifies on any route, keep the token out of automatic admission. A [manual valuation](DENOMINATIONS.md#currencies-without-reliable-exchange-rates) alone cannot substitute for a quote. Any operator approval follows the separate review policy and still requires a funded settlement and refund plan.
+
+Only the treasury may exchange earned fees after settlement. Preserve the [signed payouts and full refunds](FUNDING.md#self-sustaining-round-payouts) even if an exchange route later disappears.
 
 ## 7. Persisting verification results
 
-I would introduce an `asset_verifications` table associated with our existing `assets` table.
+The [Architecture 3 verification schema](ARCHITECTURE3.md#verification-evidence-and-eligible-routes) defines the current table and enforces quote evidence when a worker publishes an automatic pass. The initial table sketch below shows the relationship to `assets`.
 
 ```sql
 CREATE TABLE asset_verifications (
@@ -266,33 +286,35 @@ CREATE TABLE asset_verifications (
 );
 ```
 
-The following example records which checks passed and which denominations qualify.
+The following excerpt shows the economic evidence for a hypothetical zero-decimal XYZ on Base. Store a quote under each approved share amount in `results.fee_quotes`. Keep the original provider response by reference. Amounts are integer strings in the respective assets' base units.
 
 ```json
 {
-  "contract": "PASSED",
-  "provider": "PASSED",
-  "exact_transfers": "PASSED",
-  "settlement": "PASSED",
-  "refunds": "PASSED",
-  "pricing": "PASSED",
-  "liquidity": "PASSED",
-  "eligible_denominations": [
-    "100",
-    "200",
-    "500",
-    "1000"
-  ],
+  "fee_quotes": {
+    "100": {
+      "exchange": "fixture",
+      "quote_id": "xyz-base-6",
+      "network": "eip155:8453",
+      "sell_token": "0x1111111111111111111111111111111111111111",
+      "sell_units": "6",
+      "buy_asset": "native",
+      "min_out_units": "1200000000000000",
+      "conversion_cost_units": "200000000000000",
+      "round_cost_units": "1000000000000000",
+      "quoted_at": "2026-12-27T12:00:00Z",
+      "expires_at": "2026-12-27T12:01:00Z"
+    }
+  },
   "rejected_denominations": [
     {
       "amount": "50",
-      "reason": "BELOW_MINIMUM_VALUE"
+      "reason": "FEE_QUOTE_INSUFFICIENT"
     }
   ]
 }
 ```
 
-I'd preserve historical verification records. Each ruleset admission could reference the verification evidence supporting its eligibility.
+Keep `100` in the verification row's `eligible_denominations` only if every other check passes. Cap the verification expiry at the earliest deadline of all required checks, including each accepted quote. Refresh quotes asynchronously before expiry. Keep historical evidence for each decision.
 
 ## 8. Continuous monitoring
 
@@ -305,16 +327,17 @@ I'd initially consider the following monitoring schedule.
 | Check | Suggested frequency |
 |---|---|
 | Market price and liquidity | Every 5–15 minutes for active assets |
+| Platform fee quotes | Before expiry or immediately on material changes to liquidity, routing or costs |
 | Contract and implementation changes | Every finalized block or monitored change |
 | Full transfer and settlement simulation | Daily for active assets |
 | Provider availability | Before round provisioning |
-| Verification freshness | Before lobby admission |
+| Verification and quote freshness | Before creating or reusing an offer, admitting a seat, promoting a match and opening collection |
 | Actual destination compatibility | Before opening funding |
 | Actual transfer evidence | Every deposit and payout |
 
 These are proposed starting intervals that we could adjust according to activity, cost and risk.
 
-If a token fails verification, we would take the following steps.
+If only one amount or route fails, remove it from new admissions and retain independently verified alternatives. If the failure affects the entire token, take the following steps.
 
 - Suspend new lobbies and admissions.
 - Disable new ruleset generation for that asset.
@@ -377,7 +400,7 @@ I'd establish three levels of asset admission.
 | Classification | Admission policy |
 |---|---|
 | Established assets | Explicit approval and automated monitoring |
-| New tokens with recognized, reviewed implementations | Automated verification and conditional admission |
+| New tokens with recognized, reviewed implementations | Automatic admission requires a [viable fee quote](#required-exchange-quote-for-automatic-admission) for every approved amount and route, alongside all other checks |
 | Unknown, complex or unverifiable contracts | Automated screening followed by manual review |
 
 Initially, I would require manual approval for unfamiliar contract implementations even when they pass every simulation. Over time, we could expand automatic admission as we establish a reliable library of reviewed implementations and verification policies.

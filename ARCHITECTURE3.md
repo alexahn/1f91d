@@ -39,7 +39,7 @@ For example, two 5 USDC deposits fund a 10 USDC pool. The winner receives 9.50 U
 
 | Topic | Decision and rationale |
 | --- | --- |
-| [Automated ERC-20 verification](#automated-erc-20-verification) | Anyone with a signing identity can propose a contract. Workers check deployed code, provider capabilities, exact transfers, liquidity and costs. Only recognized, reviewed implementations qualify for automatic admission. Unfamiliar contracts require operator review. |
+| [Automated ERC-20 verification](#automated-erc-20-verification) | Anyone with a signing identity can propose a contract. Automatic admission requires a recognized, reviewed implementation and a viable exchange quote for the exact 3% platform fee at each admitted amount. Unfamiliar contracts require operator review. |
 | [Verification by denomination](#reproducible-simulation) | Simulate both winners, refunds, delayed settlement and every fee on a pinned fork. A 150-token transfer limit allows two 100-token deposits but blocks the 190-token award. Test smaller denominations independently. |
 | [Monitoring and suspension](#monitoring-and-suspension) | Keep [verification history by provider route](#verification-evidence-and-eligible-routes). Require a current pass for the exact share. A failure, upgrade or expired result can block new funding while workers continue monitoring and reconciling existing obligations. |
 | [Independent seat wallets](#one-independent-wallet-per-contributor-per-round) | Provision two fresh platform wallets and unique receiving addresses per round, including on Bitcoin. Credit by destination. A contributor can change payers, use an exchange or have the same sponsor fund both seats without changing either signing identity. |
@@ -106,6 +106,7 @@ Run the pipeline asynchronously in `internal/verification/`. The service coordin
 | Transfers | On a pinned fork execute the deployed code for each candidate share. Check success and supported return data, sender debit, recipient credit, contract and fields of each `Transfer` log, and gas bounds. Compare integer balance deltas. Reject a 100-unit send that credits 98, missing or misleading events, rebasing, pauses, blacklists or limits that break settlement. |
 | Settlement | Simulate the full two-wallet lifecycle described below with the route's account types. Test both winners, a sole deposit on either seat, distinct and shared fee recipients and delayed execution after advancing time and blocks. Reconcile every output and residual balance. |
 | Economics | Compare independent fresh price sources, market depth, trading volume, price history, quote consistency, estimated sale proceeds and total network costs including consolidation. Use quotes without executing swaps. At a 5 USDC floor a reported 10 USDC position realizing 0.84 fails. A documented community-token approval can replace market valuation only. |
+| [Platform fee quote](ERC-20.md#required-exchange-quote-for-automatic-admission) | For automatic admission, obtain a fresh quote for the exact maintenance fee on both shares from an approved [exchange provider](EXCHANGE.md). Require a liquid route from the verified contract to native gas currency on the same network. The minimum output after slippage must cover conversion expenses and the [entire round cost](#network-fees-and-minimum-contributions). Count costs already reflected in the quote only once. |
 | Decision | Persist each stage's evidence, reason codes and passed and rejected base-unit amounts. Explicitly approve established assets and monitor them. Permit automatic admission only for recognized, reviewed implementations under the active policy. Unknown, complex or unverifiable implementations require operator review even after successful simulation. |
 
 #### Reproducible simulation
@@ -121,10 +122,10 @@ Forks exercise on-chain behavior at the pinned state. They cannot guarantee futu
 | When | Work |
 | --- | --- |
 | Each finalized block or change notification | Detect reorganization, code, proxy, implementation and restriction changes. Invalidate affected approvals immediately. |
-| Every 5–15 minutes for active assets | Refresh economic evidence and evaluate denomination thresholds. |
+| Every 5–15 minutes for active assets | Refresh market evidence and evaluate denomination thresholds. Refresh fee quotes sooner if their validity or material changes in costs or liquidity require it. |
 | Daily for active assets and after material changes | Repeat transfer and settlement scenarios. Retain earlier results for audit. |
 | Before offering, joining and promoting | Recheck policy, freshness, approved denomination and route. Recheck provider availability before provisioning. |
-| Before opening collection | Test actual receiving, consolidation, award, refund and fee destinations, account setup and execution budget. Bind results to the exact frozen terms. |
+| Before opening collection | Recheck verification and quote freshness for the pinned route and share. Test actual receiving, consolidation, award, refund and fee destinations, account setup and execution budget. Bind results to the exact frozen terms. |
 | Every real deposit, consolidation and payout | Independently verify the finalized movement, including exact token deltas and logs. |
 
 Publish the intersection of generated amounts, exact transfer and settlement passes, and economic approvals for each route. An empty intersection cannot pass. The denominations endpoint presents the union of those sets across eligible routes, subject to the current floor. Route selection still requires one route covering the whole agreement. Mark a discovery eligible only after activating a verified mapping and its admission in the same transaction. Expose a sanitized status and rejection category for polling.
@@ -1305,6 +1306,11 @@ CREATE TRIGGER pending_verification BEFORE INSERT ON asset_verifications
     FOR EACH ROW EXECUTE FUNCTION start_verification();
 
 CREATE FUNCTION finish_verification() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    chain text;
+    token payment_address;
+    units asset_amount;
+    q jsonb;
 BEGIN
     IF OLD.status <> 'pending' OR NEW.status = 'pending' THEN
         RAISE EXCEPTION 'verification can finish only once';
@@ -1313,6 +1319,35 @@ BEGIN
         SELECT 1 FROM asset_admissions adm WHERE adm.asset_id = NEW.asset_id
           AND adm.policy_version = NEW.policy_version
     ) THEN RAISE EXCEPTION 'superseded verification policy'; END IF;
+    IF NEW.status = 'passed' AND NEW.approved_by IS NULL THEN
+        IF NEW.verified_at > clock_timestamp() OR NEW.expires_at <= clock_timestamp() THEN
+            RAISE EXCEPTION 'automatic verification must be current at publication';
+        END IF;
+        SELECT n.identifier, a.token_address INTO STRICT chain, token
+        FROM assets a JOIN networks n ON n.id = a.network_id
+        WHERE a.id = NEW.asset_id;
+        FOREACH units IN ARRAY NEW.eligible_denominations LOOP
+            q := NEW.results -> 'fee_quotes' -> (units::text);
+            IF (units % 50 = 0
+                AND q ->> 'network' = chain AND q ->> 'sell_token' = token
+                AND q ->> 'sell_units' = (div(units, 50) * 3)::text
+                AND q ->> 'buy_asset' = 'native'
+                AND jsonb_typeof(q -> 'exchange') = 'string' AND q ->> 'exchange' ~ '[^[:space:]]'
+                AND jsonb_typeof(q -> 'quote_id') = 'string' AND q ->> 'quote_id' ~ '[^[:space:]]'
+                AND isfinite((q ->> 'quoted_at')::timestamptz)
+                AND (q ->> 'quoted_at')::timestamptz <= NEW.verified_at
+                AND isfinite((q ->> 'expires_at')::timestamptz)
+                AND (q ->> 'expires_at')::timestamptz >= NEW.expires_at
+                AND q ->> 'min_out_units' ~ '^[1-9][0-9]{0,77}$'
+                AND q ->> 'conversion_cost_units' ~ '^(0|[1-9][0-9]{0,77})$'
+                AND q ->> 'round_cost_units' ~ '^(0|[1-9][0-9]{0,77})$'
+                AND (q ->> 'min_out_units')::numeric >=
+                    (q ->> 'conversion_cost_units')::numeric + (q ->> 'round_cost_units')::numeric
+            ) IS NOT TRUE THEN
+                RAISE EXCEPTION 'missing or nonviable platform fee quote for share %', units;
+            END IF;
+        END LOOP;
+    END IF;
     RETURN NEW;
 END $$;
 CREATE TRIGGER fixed_verification BEFORE UPDATE ON asset_verifications
@@ -1339,13 +1374,21 @@ WHERE a.asset_type <> 'erc20'
        AND v.verified_at <= statement_timestamp() AND v.expires_at > statement_timestamp());
 ```
 
-Store a complete assessment per route. For example, a hypothetical zero-decimal token could pass only 50 units. Store `{50}` in `eligible_denominations` and capture the reasons for every exclusion in `results` alongside the reproducible evidence.
+Store a complete assessment per route. A pass without `approved_by` is automatic. For each eligible share, store a quote in `results.fee_quotes` keyed by the share's base-unit integer string. For example, a hypothetical zero-decimal token could pass only 50 units. Store `{50}` in `eligible_denominations` and record the quote for selling 3 units in `results`.
 
 ```json
 {"contract":"passed","provider":"passed","exact_transfers":"passed",
  "settlement":"passed","refunds":"passed","pricing":"passed","liquidity":"passed",
+ "fee_quotes":{"50":{"exchange":"fixture","quote_id":"xyz-base-3","network":"eip155:8453",
+   "sell_token":"0x1111111111111111111111111111111111111111","sell_units":"3","buy_asset":"native",
+   "min_out_units":"600000000000000","conversion_cost_units":"100000000000000",
+   "round_cost_units":"500000000000000","quoted_at":"2026-12-27T12:00:00Z","expires_at":"2026-12-27T12:01:00Z"}},
  "rejected_denominations":[{"amount":"100","reason":"AWARD_EXCEEDS_TRANSFER_LIMIT"}]}
 ```
+
+Workers validate the original quote, provider, treasury compatibility, liquidity, native output, costs and timestamps before publishing. Retain the response by reference. Bound the effective quote expiry by the provider's validity and the policy freshness limit. A missing, stale or insufficient quote excludes the affected share from automatic admission. Record the reason, even when the exchange is unavailable. If no share qualifies, publish a failure or request review. Only an explicit operator decision can populate `approved_by`. A manual price alone grants no exception. Admission never signs or broadcasts a trade.
+
+When adopting the quote requirement, advance the admission policy version for affected assets. Require new verification before reusing a previous automatic approval. Keep existing financial obligations and their original evidence intact.
 
 Only verification workers can publish results. Serialize creation and completion on the admission row. Reserve one pending run per mapping, then release locks during probes. Finish by ID under the same lock after comparing policy, finalized snapshot and observed implementation. On invalidation, fail any obsolete pending run and suspend affected routes before releasing the lock. Advance the policy version for material changes and never reuse an old version to restore eligibility. Require a new pass before reactivation. A stale worker cannot overwrite a completed run. Record an outage before a snapshot exists on the discovery or monitoring record and disable an unsafe mapping immediately.
 
@@ -2862,6 +2905,8 @@ Run the race cases with two independent connections against the same database. P
 | Mutation coverage | Exercise all 20 actions. Missing signatures and altered guards fail. Check one authorization and one receipt per accepted mutation. An identical retry rechecks access. Service timeouts have no actor or command. |
 | Forked contract | Compare normal, fee-on-transfer, misleading logs, nonstandard returns, rebasing and paused tokens at a fixed block. A 150-unit limit excludes the 100-unit share when a 190-unit award fails. Test both winners and both single refunds. |
 | Verification lifecycle | Require policy, contract and route match. Reject stale, failed, unapproved and review-required results even after a previous pass. A stale worker cannot reinstate eligibility. A manual price cannot override broken settlement. |
+| Automatic fee quote | For a 100-unit share require a quote for exactly 6 units. Reject indicative prices, missing liquidity, wrong contract, network, amount or output, and stale evidence. Accept break-even and reject a shortfall of one gas base unit. Never submit a swap during verification. |
+| Quote scope and expiry | Require separate evidence for every eligible amount on each route. Keep unaffected passes. Bound verification expiry by the earliest quote deadline. Test exchange outage, refresh, operator review and a manual valuation without approval. Verify expiry blocks new funding without changing an existing payout or refund. |
 | Change during a round | Upgrade proxy, stale quote, unsupported destination or missing gas before collection blocks funding. After collection preserve obligations, continue scanning and hold affected payments until safe. |
 | Consolidation | Reject wrong source, destination, amount, token account, depth or deposit reused as evidence. Block payouts until final. Simulate a crash after send. Reconcile once and count only the final award toward progress. |
 
