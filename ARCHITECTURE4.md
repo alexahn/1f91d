@@ -2,6 +2,8 @@
 
 Two contributors each propose a project, endorse the other project and agree to let one judge choose the winner. Each seat owes the same contribution in the same asset on the same network. A contributor or a third party can fund either seat. The winner receives the entire net award and reports how the funds were used.
 
+**Launch on the 11 networks where Circle Wallets manages transfers for developer-controlled accounts.** Circle signs and submits outgoing transactions. The service verifies their effects and finality. [Signing-only networks](#signing-only-networks) are disabled at launch. Any fungible currency on a [launch network](#network-coverage) can enter discovery. New agreements require a verified active CoinGecko listing under the independent [currency policy](#listing-and-price-identity).
+
 **The last economic decision occurs when collection opens.** Before that transition, admit a round only if the exact payments work, its 3% maintenance fee can cover expected costs and the platform can fund settlement or a full refund. After that transition, market losses belong to the platform. Only the signed agreement and verified transfers determine what participants receive.
 
 ## Contents
@@ -9,14 +11,14 @@ Two contributors each propose a project, endorse the other project and agree to 
 | Implementing… | Start here | Related reference |
 | --- | --- | --- |
 | A first end-to-end round | [1. System design](#1-system-design) | [Delivery sequence](#delivery-sequence) · [Base walkthrough](#from-lobby-creation-to-collection) |
-| Deployment or a new chain | [2. Environments and networks](#2-environments-and-networks) | [Configuration](#configuration-checklist) · [Network rules](#network-specific-rules) · [Registry](#network-and-provider-registry) |
+| Deployment or a new chain | [2. Environments and networks](#2-environments-and-networks) | [Launch matrix](#network-coverage) · [Signing-only networks](#signing-only-networks) · [Extensions](#adding-networks-and-currencies) · [Network rules](#network-specific-rules) · [Registry](#network-and-provider-registry) |
 | Proposals, judges and offers | [3. Agreements and identities](#3-agreements-and-identities) | [Targets](#proposal-progress) · [Subscriptions](#judges-and-subscriptions) · [Seat wallets](#one-independent-wallet-per-contributor-per-round) |
 | Matchmaking and deadlines | [4. Lifecycle](#4-lifecycle) | [Transition effects](#what-each-transition-commits) · [Departures](#departures-and-timeouts) · [Availability](#when-eligibility-changes) |
-| A token or payment route | [5. Asset verification](#5-asset-verification) | [Simulation](#reproducible-simulation) · [Monitoring](#monitoring-and-suspension) · [Selection](#selecting-and-pinning-a-provider) |
+| A token or payment route | [5. Asset verification](#5-asset-verification) | [Standards](#verification-across-standards) · [Simulation](#reproducible-simulation) · [Monitoring](#monitoring-and-suspension) · [Selection](#selecting-and-pinning-a-provider) |
 | A denomination or quote | [6. Pricing and admission](#6-pricing-and-admission) | [Listings](#listing-and-price-identity) · [Batches](#reference-price-schedule) · [Calculation](#evaluate-one-share-on-one-route) · [Expiry](#cache-and-recheck-rules) |
 | Gas and working capital | [7. Funding network costs](#7-funding-network-costs) | [Sponsorship](#circle-gas-station) · [Reservations](#reserve-before-spending) · [Direct funding](#direct-funding) |
 | A client or verifier | [8. Signed API](#8-signed-api) | [Envelope](#one-signed-command-format) · [Permissions](#public-status-and-restricted-reads) · [Fields](#signed-mutation-fields) · [Terms](#frozen-round-terms) · [Routes](#browse-join-and-review) |
-| A command handler or worker | [9. Transactions and recovery](#9-transactions-and-recovery) | [Locks](#one-command-one-result) · [Promotion](#creating-a-round-and-opening-collection) · [Races](#which-request-wins) · [Retries](#durable-provider-operations) |
+| A command handler or worker | [9. Transactions and recovery](#9-transactions-and-recovery) | [Locks](#one-command-one-result) · [Promotion](#creating-a-round-and-opening-collection) · [Races](#which-request-wins) · [Retries](#durable-provider-operations) · [Future broadcasts](#application-broadcasts) |
 | Funds in a round | [10. Deposits and settlement](#10-deposits-and-settlement) | [Adapters](#network-and-provider-adapters) · [Finality](#collection-windows-and-finality) · [Refunds](#deposit-attribution-and-refunds) · [Payouts](#award-settlement) |
 | Earned inventory | [11. Treasury](#11-treasury) | [Reservations and execution](#conversion-worker) · [Recovery](#conversion-recovery) |
 | Provider limits and earnings | [12. Operations and reporting](#12-operations-and-reporting) | [Usage](#count-every-attempt) · [Billing](#expenses-and-reconciliation) · [Margin](#financial-reports) · [Incidents](#incident-response) |
@@ -27,13 +29,13 @@ Two contributors each propose a project, endorse the other project and agree to 
 
 ### Reading the reference
 
-The lifecycle and signed amounts are protocol rules. The Base pilot is the initial deployment. Other networks, alternate providers and direct gas funding are extension paths that start disabled. Provider limits and cost estimates are planning inputs to verify. The SQL specifies a fresh database. Go interfaces and transaction sketches describe responsibilities the implementation must supply.
+The lifecycle and signed amounts are protocol rules. The initial release uses managed payment routes with sponsored or directly funded gas and supports treasury conversion. Base USDC is the running example. Network coverage, currency listing, technical verification and current denomination eligibility are independent decisions. Provider limits and cost estimates are planning inputs to verify. The SQL specifies a fresh database. Go interfaces and transaction sketches describe responsibilities the implementation must supply.
 
-A **share** or **denomination** is what one seat owes. The **pool** is two shares. A **payment route** binds a particular wallet provider account and account type to an asset on one network. A **route policy** selects how it settles and pays costs. An **exchange route** describes a potential sale of an exact amount. A **verification** records technical compatibility. An **assessment** decides whether one share on a specific payment route is currently affordable and sufficiently liquid.
+A **share** or **denomination** is what one seat owes. The **pool** is two shares. A **payment route** binds an asset on one network to a wallet provider, account type and execution mode. A managed provider submits transactions. In the future `application` mode Circle signs and the service submits the signed transaction to a blockchain node. This submission is called broadcasting. A **route policy** selects how it settles and pays costs. An **exchange route** describes a potential sale of an exact amount. A **verification** records technical compatibility. An **assessment** decides whether one share on a specific payment route is currently affordable and sufficiently liquid.
 
 ### A round in numbers
 
-Start with Circle-issued USDC on Base Sepolia, then a controlled Base mainnet pilot. Use two fresh Circle developer-controlled smart contract accounts (SCAs), each starting with zero ETH. Each contributor signs both seats' destinations and the common agreement. Payment instructions become actionable only after the second signature and final admission commit.
+For this example use Circle-issued USDC on Base, with Base Sepolia as its development counterpart. Use two fresh Circle developer-controlled smart contract accounts (SCAs), each starting with zero ETH. Each contributor signs both seats' destinations and the common agreement. Payment instructions become actionable only after the second signature and final admission commit.
 
 ```text
 Alice or sponsor ── 5 USDC ──► seat 1 wallet A
@@ -49,7 +51,7 @@ Only B funded by the cutoff, after both scans are complete
     B ── 5 USDC ──► seat 2 refund address    no fees or consolidation
 ```
 
-Funders pay to send their deposits. The platform pays the outgoing costs. Gas sponsorship and third-party funding of a contribution are independent. The production pilot needs a funded billing arrangement. It can run without a standing ETH wallet or any exchange calls. It still needs pricing, transfer checks and reserves. A confirmed award counts toward [proposal progress](#proposal-progress) even if a fee is pending. Completion requires all three payouts. A completed round never waits for a treasury sale.
+Funders pay to send their deposits. The platform pays the outgoing costs. Gas sponsorship and third-party funding of a contribution are independent. This sponsored USDC route needs funded billing and can run without a standing ETH wallet or exchange calls. Other routes can require both operating funds and exchange support. It still needs pricing, transfer checks and reserves. A confirmed award counts toward [proposal progress](#proposal-progress) even if a fee is pending. Completion requires all three payouts. A completed round never waits for a treasury sale.
 
 ### Boundaries and ownership
 
@@ -82,6 +84,8 @@ Listing, price and quote APIs ──► pricing ◄─► PostgreSQL ◄─┘
 | `treasury` | Reconcile earned maintenance inventory, reserve receipts, authorize and verify conversions with separate keys. Never spend participant funds. |
 | `usage`, `finance` | Instrument outbound transports, reconcile fees and invoices and project reports. A missing metric cannot stop a payment. |
 
+At launch the isolated round signer checks the committed instruction and authorizes a managed transfer request using Circle credentials. Circle holds the wallet keys, signs the blockchain transaction and submits it. Treasury uses separate credentials and spending authority. Contributor and judge signatures authorize application commands independently of these payment operations.
+
 A round handler may query a stored admission result inside a transaction. A scan, judgment, refund or payout after opening must be able to run with pricing and exchange services offline. A worker commits intent before making an external call and commits verified results after it. Assume the process can stop between any two steps.
 
 ### Decisions and records
@@ -102,9 +106,9 @@ A round handler may query a stored admission result inside a transaction. A scan
 ### Delivery sequence
 
 1. Install the schema on a clean database. Build the renderer, exact amount types, transaction helpers, adapters and deterministic clock and provider fixtures. Instrument HTTP from the first call.
-2. Deliver the entire USDC lifecycle with fixtures, including recovery and accounting. Run the same code against Circle testnet. Prove both winner paths, a refund from each wallet, subscription renewal and billing observations.
-3. Keep production disabled until the [launch checks](#release-gates) pass. Enable only the approved Base USDC route. Reconcile maintenance directly from confirmed payouts.
-4. Before any fee needs conversion, enable the exchange adapter, treasury ledger and worker for that specific route. Repeat validation for each additional asset, account type, execution method and chain. Disabled routes still need readers and recovery support for old work.
+2. Build and verify the [managed routes](#network-coverage) on all 11 launch networks. Use Base Sepolia as one integration fixture. Exercise EVM, Solana and Aptos, native and token transfers, sponsored and direct funding, provider status lookup and independent payment verification.
+3. Ship listing reconciliation, price and quote workers, treasury accounting and conversion with the initial deployment. Prove that a newly listed eligible currency can progress from discovery to a live denomination without an application release.
+4. Run the [release checks](#release-gates) on each managed network. A missing required network blocks launch. An ineligible currency remains unavailable for new funding. Activate verified routes together. After launch isolate incidents to affected routes and preserve existing obligations. Defer the signing-only worker, chain-specific transaction builders and broadcast infrastructure until [expansion](#enabling-a-signing-only-network).
 
 [Contents](#contents)
 
@@ -118,13 +122,13 @@ Use two application environments. Fixtures, fork tests and public testnet runs a
 | --- | --- | --- |
 | API and `DEPLOYMENT_ID` | `localhost:8080`, `development.1f91d` | `api.1f91d.com`, `1f91d.com` |
 | `APP_ENV` / `NETWORK_ENV` | `development` / `testnet` | `production` / `mainnet` |
-| First payment route | Base Sepolia, `eip155:84532`, `BASE-SEPOLIA` | Base, `eip155:8453`, `BASE` |
-| Asset and costs | Test USDC and test ETH | Issuer-verified USDC and real network costs |
-| Wallet provider | Fixture or Circle testnet | Approved mainnet account |
+| Payment networks | Test counterparts of the [managed networks](#network-coverage), isolated forks and fixtures | The 11 managed Circle Wallets mainnets |
+| Assets and costs | Exact test currencies, simulated listings and prices, test gas | Verified listed currencies, actual gas and billing per network |
+| Wallet and chain providers | Fixtures, Circle testnet and chain readers | Circle mainnet accounts and approved read-only node or indexing services |
 | Pricing and exchange | Fixtures, explicitly labeled read-only market probes, isolated local execution | Approved live sources, execution by treasury only |
 | Storage and authority | Local PostgreSQL, test keys, test wallets and webhook endpoints | Separate PostgreSQL, keys, credentials, endpoints, operating funds and treasury |
 
-Supply `DATABASE_URL`, `PAYMENT_PROVIDER`, secret references such as `CIRCLE_API_KEY` and independent adapter settings at startup. Check the deployment, database identity, network registry, RPC chain ID or genesis, provider account, issuer contract, decimals, policy versions and destination ownership against the configured environment. Fail startup or keep the affected route disabled on mismatch. Never infer a mainnet contract from testnet. Production rejects test assets, fixture prices and simulated evidence. Test activity cannot enter production progress, reputation, reports or inventory.
+Supply `DATABASE_URL`, the network and provider registry, secret references such as `CIRCLE_API_KEY` and independent adapter settings at startup. Check the deployment, database identity, network registry, RPC chain ID or genesis, provider account, issuer contract, decimals, policy versions and destination ownership against the configured environment. Fail startup or keep the affected route disabled on mismatch. Never infer a mainnet contract from testnet. Production rejects test assets, fixture prices and simulated evidence. Test activity cannot enter production progress, reputation, reports or inventory.
 
 Development cannot sign or broadcast on public mainnet. An isolated fork may read mainnet state with a read-only upstream and local accounts. Restrict writes to its local RPC and isolate its database. Forked addresses have simulated balances after the snapshot. Circle does not observe local mutations or emit public callbacks for them. Development may read real listing and exchange data in a separate namespace. Any simulated relationship between those prices and test tokens must be explicit. Never import a production key or send a replayable transaction to a public endpoint.
 
@@ -137,39 +141,68 @@ Keep these decisions explicit for each deployment. An example cost or deadline i
 | Scope | Configure and verify before enabling it |
 | --- | --- |
 | Deployment | Database and environment identity, signing deployment, enabled verifiers, canonical encodings, time source, API and webhook credentials, role grants and redaction |
-| Network and asset | Chain or genesis ID, finality and collection window, independently checked RPC history, issuer and address, decimals, token program where needed, output limits, approved USDC and treasury destination |
-| Payment route | Provider account, wallet type, token mapping, priority, settlement method, sponsorship policy or direct funding source, limit scopes, first-use and refund estimates, maximum operation cost and recovery procedure |
-| Market policy | Mapping revision, permitted price sources, freshness and peg limits, effective floor, recoverability and slippage, cost margin, assessment expiry, provider budgets and account reset times |
-| Agreement | Template version, judge criteria, dispute and refund terms, partial project funding, timers, judge subscription price and asset |
+| Network and asset | Chain or genesis ID, finality and collection window, independently checked RPC history, issuer and address, decimals, token program where needed, output limits, USDC reference, valuation mode and local treasury destination |
+| Payment route | Execution mode (`managed` at launch), provider account, wallet type, token mapping, priority, settlement method, sponsorship policy or direct funding source, limit scopes, first-use and refund estimates, maximum operation cost and recovery procedure |
+| Market policy | Listing policy, mapping revision, permitted price sources, freshness and peg limits, effective floor, recoverability and slippage, cost margin, assessment expiry, provider budgets and account reset times |
+| Agreement | Template version, judge criteria, dispute and refund terms, partial project funding, timers, judge subscription offers by exact asset |
 | Treasury | Wallet authority, signer restrictions, allowed assets, spenders and execution targets, minimum batch value, age and exposure limits, trade cap, net proceeds test and release controls |
 
 Use configuration for secrets and operational limits. Use immutable or versioned registry records for identities and agreement choices. Store a reference to a retained, non-secret configuration snapshot in `route_policies.config_ref`. A missing required value closes that route to new work. Restore the original configuration to recover existing obligations.
 
 ### Network coverage
 
-The [Circle Wallets support matrix](https://developers.circle.com/wallets/supported-blockchains) and [token registry](https://developers.circle.com/wallets/tokens) guide the following candidate configuration for developer-controlled wallets. These are **deployment targets**. All registry flags default to disabled. Verify current provider support, the network's identity and each issuer address before enabling a route.
+The launch manifest contains the following **11 managed networks** from [Circle Wallets for developer-controlled accounts](https://developers.circle.com/wallets/supported-blockchains). For outgoing transfers the application supplies a durable operation ID, wallet, currency, destination and amount. Circle signs and broadcasts the transaction and reports its status. The service still checks receipts, reconciles balances, scans for incoming deposits and verifies finality. Contributors and other payers submit their own deposits.
 
-| Network | Family | Circle mainnet code | Gas currency | Candidate fungible assets |
+Check the manifest against Circle's current capabilities at release. Require a tested account, fee funding, balance and transfer history, a complete round and a full refund on each network. Verify issuer addresses separately using the [USDC catalog](https://developers.circle.com/stablecoins/usdc-contract-addresses). A token listing or a shared EVM address cannot activate another network.
+
+| Network | Production code | Development code | Native fees | Launch execution |
 | --- | --- | --- | --- | --- |
-| Ethereum | EVM | `ETH` | ETH | ETH, USDC, EURC |
-| Polygon PoS | EVM | `MATIC` | POL | POL, USDC |
-| Base | EVM | `BASE` | ETH | ETH, USDC, EURC |
-| Avalanche C-Chain | EVM | `AVAX` | AVAX | AVAX, USDC, EURC |
-| Optimism | EVM | `OP` | ETH | ETH, USDC |
-| Monad | EVM | `MONAD` | MON | MON, USDC |
-| Unichain | EVM | `UNI` | ETH | ETH, USDC |
-| Arbitrum One | EVM | `ARB` | ETH | ETH, USDC |
-| Arc | EVM | `ARC` | USDC | USDC, one shared balance |
-| Solana | Solana | `SOL` | SOL | SOL, USDC, EURC |
-| Aptos | Aptos | `APTOS` | APT | APT, USDC |
+| Ethereum | `ETH` | `ETH-SEPOLIA` | ETH | Managed EVM |
+| Polygon PoS | `MATIC` | `MATIC-AMOY` | POL | Managed EVM |
+| Base | `BASE` | `BASE-SEPOLIA` | ETH | Managed EVM |
+| Avalanche C-Chain | `AVAX` | `AVAX-FUJI` | AVAX | Managed EVM |
+| Optimism | `OP` | `OP-SEPOLIA` | ETH | Managed EVM |
+| Monad | `MONAD` | `MONAD-TESTNET` | MON | Managed EVM |
+| Unichain | `UNI` | `UNI-SEPOLIA` | ETH | Managed EVM |
+| Arbitrum One | `ARB` | `ARB-SEPOLIA` | ETH | Managed EVM |
+| Arc | `ARC` | `ARC-TESTNET` | USDC | Managed EVM, one underlying USDC balance |
+| Solana | `SOL` | `SOL-DEVNET` | SOL | Managed transfers, externally owned account (EOA) |
+| Aptos | `APTOS` | `APTOS-TESTNET` | APT | Managed transfers, EOA |
 
-These 11 networks give 25 distinct network-specific assets in the initial catalog. Circle's NEAR and generic `EVM` integrations require separate broadcasting work. Exclude signing-only routes. A NEAR registry entry may describe a network, but this version has no NEAR payment adapter. Bitcoin uses a separate provider such as BitGo, subject to approval and testing.
+**Managed routes.** On the nine named EVM chains support both sponsored SCAs and directly funded EOAs. Use an EOA for native transfers when the verifier requires a top-level movement. Solana and Aptos use their own account and token rules. Check each operation against the [Gas Station matrix](https://developers.circle.com/wallets/gas-station). Validated direct funding remains available as a distinct route. Never assume sponsorship follows from wallet support.
 
-Start with fixtures and Base Sepolia USDC through Circle. Reuse the EVM adapter across the nine named EVM networks with chain-specific finality and fee settings. Test Solana and Aptos independently, then Bitcoin and alternative providers. Expand to other fungible tokens only after verifying exact transfers, reliable observation, fee funding, awards and full refunds. Exclude NFTs and tokens whose taxes, rebasing or transfer restrictions break those invariants. Keep provider-discovered assets disabled until reviewed.
+**Deployment checks.** Require `execution_mode = managed` for every enabled launch route. Validate the chain identifier, environment, Circle code and account type against the launch manifest. Reject a signing-only code labeled as managed. Keep `allow_application_broadcasts = false` in the [execution policy](#network-and-provider-registry). Payment workers need the managed transfer API and read-only chain access. Launch requires no raw transaction signing calls, nonce allocator, signed transaction store or write access to an RPC node.
 
-Use nine EVM SCA routes and two separately validated non-EVM EOA routes as sponsorship candidates. The eleven networks use seven gas currencies. An EOA is an externally owned account. Verify sponsorship for each account type separately. Bitcoin adds a twelfth network and an eighth fee currency. Even when the symbols match, balances never move between networks implicitly.
+### Signing-only networks
 
-To extend a family, register a disabled network, its finality policy, approved assets and canonical addresses, provider and account mappings, pricing metadata, treasury target, budget and tested route policies. Add adapter implementations for new evidence types before permitting a new family. Prove transfer and recovery paths, then enable a narrow route. Adding a chain or replacing a provider must leave the match state machine unchanged.
+The following Circle integrations are reserved for [later activation](#enabling-a-signing-only-network). Their [signing APIs](https://developers.circle.com/wallets/signing-apis) return signed transactions. The service would have to broadcast them, monitor their status, query balances and recover uncertain submissions.
+
+| Future integration | Production code | Development code | Required extension |
+| --- | --- | --- | --- |
+| NEAR | `NEAR` | `NEAR-TESTNET` | NEAR account and access key setup, direct fees, receipt tracking and NEP-141 support |
+| Other EVM chains | `EVM` | `EVM-TESTNET` | EOA signing, direct gas, per-chain nonce handling and transaction submission |
+
+At launch leave these networks and provider mappings absent or disabled. Do not provision wallets, issue deposit instructions, reserve gas, run live price or exchange jobs, or open subscriptions for them. The schema retains the adapter definitions and [broadcast journal](#broadcast-attempts) for future use. They require no running worker or credentials. Adding a new managed Circle network uses the [normal registration process](#adding-networks-and-currencies) independently of this extension.
+
+### Adding networks and currencies
+
+The data model separates four questions. Keep these states visible independently in discovery and operations. A failure in one currency must not hide an otherwise supported network.
+
+| Question | Authority | Effect |
+| --- | --- | --- |
+| Can we operate this network? | Family adapter, verified chain identity and complete provider route | Enables currency discovery and network operations |
+| Which currency is this? | Network and canonical native or issued asset identifier | Establishes precision, evidence and transfer rules |
+| May this currency enter new agreements? | Active listing policy and technical verification on a particular route | Excludes uncertain, delisted and unsupported assets at launch |
+| Can we accept this amount now? | Current per-share economics, compatible destinations and capacity | Controls the [entry gate](#when-eligibility-changes) through collection opening |
+
+Use these extension points for **any network and any fungible currency**. The initial inventory comes from the active catalog, verified network mappings, provider discovery and signed requests. [Circle token IDs](https://developers.circle.com/wallets/tokens) are provider metadata. Seed discovery with native assets, issuer-confirmed USDC where available, and EURC on Ethereum, Avalanche, Base and Solana where verified. Apply the same process to all other listed currencies. Reconcile each complete catalog refresh against the network registry, queue new matches and continue accepting signed discovery requests. Prioritize active demand without excluding currencies by symbol or provider token list. A currency must permit equal fungible shares and exact disbursement. Unique collectibles do not satisfy that contract.
+
+1. **Another chain in an existing family.** Register its canonical network ID, environment, adapter and endpoints, wallet code and execution mode, finality settings, native fee currency, pricing mapping, treasury target and budget. Validate it with that family's conformance suite. No matchmaking change is needed.
+2. **Another currency using a known standard.** Resolve its exact on-chain identity, verify the listing, discover or configure provider metadata, verify transfers, review risk and publish eligible amounts. The same path handles a newly listed token without a symbol switch, migration or redeployment. Keep unavailable assets in the registry for observation and history.
+3. **Another standard or network family.** Register its [family and standard](#network-and-provider-registry) and provide the code for canonical identifiers, provisioning, transfer construction, fees, chain observation, finality, replay-safe reconciliation and settlement verification. Register a market source, supported exchange and treasury execution as applicable. Reuse existing time or position windows and settlement methods where they fit. New payment semantics require explicit versioning and tests. Never silently default to EVM behavior.
+4. **An unlisted currency later.** Enable the [separate listing policy](#listing-and-price-identity) with a verified alternative reference. No changes to identity, rounds, signatures or settlement arithmetic are required.
+
+Bitcoin is a future integration outside the managed launch matrix. Its examples and tests specify the UTXO extension. Use a compatible provider such as BitGo after verification, independent miner fee inputs and the signed Bitcoin rules. Networks sharing a symbol or token issuer still own separate balances.
 
 [Contents](#contents)
 
@@ -177,7 +210,7 @@ To extend a family, register a disabled network, its finality policy, approved a
 
 ### The ruleset selects the asset
 
-Each `asset_id` identifies an immutable network, asset type and token address (or null for a native coin). A symbol is a display label. A network has a stable identifier such as `eip155:8453`, an environment and an adapter family. A provider has separate mappings for its chain codes, account types and token IDs. For example, a Polygon PoS payment uses network `eip155:137`, the approved token contract and a base-unit amount. The Circle adapter translates that network to `MATIC`. A second provider can have a different code for the identical asset.
+Each `asset_id` identifies an immutable network, asset type and canonical currency identifier. The wire field `token_address` holds a contract, mint, metadata object, issuer-qualified asset key or other adapter-defined locator. Null denotes the canonical native coin. For a network with several native denominations use a separate registered standard with a denomination locator for each additional currency. Namespace compound identifiers to avoid collisions and reject ambiguous aliases. A symbol is a display label. A network has a stable identifier such as `eip155:8453`, an environment and an adapter family. A provider has separate mappings for its chain codes, account types and token IDs. For example, a Polygon PoS payment uses network `eip155:137`, the approved token contract and a base-unit amount. The Circle adapter translates that network to `MATIC`. A second provider can have a different code for the identical asset.
 
 Before a lobby opens, resolve its ruleset. Both seats, deposits, award, maintenance fee, judge fee and refund must use that exact asset. Alice paying USDC on Ethereum and Bob paying USDC on Polygon cannot fund a single round. Even the same address on a second EVM network is a different destination. No bridge, exchange rate or mixed pool is implied by grouping progress.
 
@@ -185,7 +218,7 @@ Use integer base units throughout. For each 500,000-satoshi contribution, a pool
 
 ### Standard shares and rulesets
 
-For a share of `S` base units the pool is `2S`. Require `S` divisible by 50, so `k = S / 50` is an integer. The award, maintenance and judge amounts are `95k`, `3k` and `2k`. Their sum is exactly `2S`. Use checked integer or arbitrary precision arithmetic through generation, rendering and validation. Reject any share, pool or output that exceeds the asset or network limits. Never round a payout.
+For a share of `S` base units the pool is `2S`. Require `S` divisible by 50, so `k = S / 50` is an integer. The award, maintenance and judge amounts are `95k`, `3k` and `2k`. Their sum is exactly `2S`. Use checked integer or arbitrary precision arithmetic through generation, rendering and validation. Record the verified integer limit in `asset_admissions.maximum_units`. Bound the entire pool by that limit and each transfer by the applicable chain, asset, account and provider limits. Check all intermediates before converting to a provider type. Verify precision per currency, including zero-decimal and high-precision tokens. The database stores exact integers independently of the machine word size used by a particular adapter. Never round a payout.
 
 In `internal/denominations/generator.go` enumerate 1, 2 and 5 times powers of ten in the asset's own units, including fractions. The next scale begins at 10. Keep only exactly representable integer base units within network limits, divisible by 50, above or equal to the configured minimum and viable for every output. For six-decimal USDC with a 5 USDC floor, the first choices are `5000000`, `10000000`, `20000000`, `50000000` and `100000000`. A different network can start higher.
 
@@ -342,7 +375,7 @@ A **leave** ends a particular lobby membership. A **decline** during review mean
 
 **A disconnect preserves the seat until the applicable deadline.** An agent can reconnect to any API replica and read durable state. Heartbeats can drive a presence indicator only. A worker checks timeouts even when no client is connected. Record the actor, reason and timestamp of each departure or cancellation. If the review deadline and lobby expiry coincide, lobby expiry takes precedence.
 
-Example timers are 24 hours for the lobby, five minutes for review and a configurable provisioning window that includes both address submissions. Use the earlier of the review and lobby cutoffs. When instructions are ready at `T`, freeze `authorize_by = T + 5 minutes`. An example EVM or Aptos round uses `fund_by = authorize_by + 15 minutes` and `decide_by = fund_by + 24 hours`. For Bitcoin or Solana, sign a future block-height or slot range respectively and a UTC judging deadline allowing for finality delays. The [collection rules](#collection-windows-and-finality) define the boundary cases.
+Example timers are 24 hours for the lobby, five minutes for review and a configurable provisioning window that includes both address submissions. Use the earlier of the review and lobby cutoffs. When instructions are ready at `T`, freeze `authorize_by = T + 5 minutes`. An example managed EVM or Aptos round uses `fund_by = authorize_by + 15 minutes` and `decide_by = fund_by + 24 hours`. For Bitcoin or Solana, sign a future block-height or slot range respectively and a UTC judging deadline allowing for finality delays. The [collection rules](#collection-windows-and-finality) define the boundary cases.
 
 ### When eligibility changes
 
@@ -366,14 +399,31 @@ For example, a 100 XYZ share at 0.12 USDC per XYZ clears a 5 USDC floor. At 0.04
 
 ### Discovery and approval
 
-1. Accept a signed network and contract. Deduplicate by canonical contract within its network. Track `DISCOVERED → VALIDATING → ELIGIBLE`, `REVIEW_REQUIRED` or `REJECTED`. A previously admitted asset can become `SUSPENDED`. Record typed failures and distinguish retryable outages.
-2. Establish identity and [listing](#listing-and-price-identity). For an established asset require explicit approval. A new contract with a recognized, reviewed implementation can qualify automatically. An unknown proxy, unfamiliar implementation or unverifiable behavior requires operator review. Retain the approver, code and policy version. Manual review grants no exemption from payment tests, listing policy, cost coverage or liquidity checks.
-3. Establish long-lived technical compatibility for each provider mapping and each standard amount. Reuse a common ERC-20 adapter and the deployed contract's own behavior. Test actual destinations again when known.
+1. Accept a signed network and canonical currency locator, including null for native discovery. Deduplicate by network and normalized locator. A discovery request can register a candidate even when listing policy prevents its use. Track `DISCOVERED → VALIDATING → ELIGIBLE`, `REVIEW_REQUIRED` or `REJECTED`. A previously admitted asset can become `SUSPENDED`. Record typed failures and distinguish retryable outages.
+2. Establish identity and [listing](#listing-and-price-identity). For an established asset require explicit approval. A newly discovered asset with a recognized, reviewed implementation can qualify automatically. An unknown proxy, unfamiliar implementation or unverifiable behavior requires operator review. Retain the approver, code and policy version. Manual review grants no exemption from payment tests, listing policy, cost coverage or liquidity checks.
+3. Establish long-lived technical compatibility for each provider mapping and each standard amount. Dispatch by registered family and standard. Exercise the actual token implementation when applicable. Test actual destinations again when known.
 4. Obtain short-lived [economic evidence](#6-pricing-and-admission) separately. Activate a new market only when at least one share meets both requirements on the same route. Subsequent quote expiry can make every amount temporarily unavailable without invalidating the technical simulation.
 
-### Automated ERC-20 verification
+The first signed `discover_asset` request creates a discovery keyed by network and canonical locator, which for ERC-20 is the contract. Concurrent requests reuse it. Preserve each accepted mutation and receipt while keeping the original initiating authorization on the discovery. Record pre-registration failures and manual review reasons on `asset_discoveries`. Create disabled asset and provider mappings once their identifiers and precision are verified. Workers can evaluate a candidate while it is disabled. Issue live instructions only for approved mappings. Keep untrusted token metadata separate from canonical registry fields until verification succeeds.
 
-The first signed `discover_asset` request creates a discovery keyed by network and canonical contract. Concurrent requests reuse it. Preserve each accepted mutation and receipt while keeping the original initiating authorization on the discovery. Record pre-registration failures and manual review reasons on `asset_discoveries`. Create disabled asset and provider mappings once their identifiers and precision are verified. Workers can evaluate a candidate while it is disabled. Issue live instructions only for approved mappings. Keep untrusted token metadata separate from canonical registry fields until verification succeeds.
+Catalog and provider workers can seed disabled assets directly from verified identity data. Record the source and review evidence without inventing a requester. Link later signed discoveries to the same asset by its canonical key. Resolve equivalent provider aliases before insertion. For example, an Arc native USDC lookup returns the single [canonical USDC asset](#network-specific-rules).
+
+### Verification across standards
+
+Require a recorded technical pass for **every** mapping and share, including native coins. Bind the run to the network, finalized snapshot, account type, execution mode, standard, provider mapping and policy. Run both winning seats, each single refund, delayed settlement, empty and funded destinations, both fee transfers and recovery after an uncertain submission. Confirm exact base-unit deltas with the chain's evidence model. Validate minimum amounts, precision, account setup, rent, restrictions, fees and residuals. Test each managed route independently. Repeat the full suite for each signing-only route before later activation.
+
+| Currency | Identity and behavior to verify |
+| --- | --- |
+| Native | Chain identity, fee units, exact principal after separately funded costs and one economic balance per asset |
+| ERC-20 | Contract, deployed implementation, transfer semantics and logs as below |
+| SPL | Mint, token program, owners, associated token accounts and any extensions affecting transfers |
+| Aptos Fungible Asset | Metadata object, store ownership, primary storage and paired events |
+| NEAR fungible token (future) | Issuing account, deployed code, storage registration and finalized receipt-level effects |
+| Additional standard | A registered adapter with deterministic parsing, output, refund, finality and retry fixtures |
+
+For non-EVM families use their native test environment, deterministic chain fixtures and controlled integration transactions. Exercise changes to programs, metadata and administrative restrictions as well as provider outages. A listing or a positive wallet balance cannot substitute for technical evidence.
+
+### Automated ERC-20 verification
 
 Run the pipeline asynchronously in `internal/verification/`. The service coordinates contract, provider, simulation, settlement, pricing, liquidity, eligibility and monitoring modules. Reuse the production network adapters, denomination generator and payout arithmetic. API handlers consult [stored verification results](#verification-evidence-and-eligible-routes) under lock. Keep RPC calls, simulation and price queries outside matchmaking transactions.
 
@@ -416,12 +466,16 @@ A failed route or amount loses only its own eligibility where isolation is justi
 
 ### Listing and price identity
 
-At launch require an active CoinGecko listing for the exact asset. Keep metadata outside payment routing. A ticker, shared coin ID, token list or provider wallet balance cannot establish identity or local liquidity.
+At launch require a verified match in the [active CoinGecko catalog](https://docs.coingecko.com/demo/reference/coins-list) for the exact currency. Apply this to native and issued assets across every family. Keep metadata outside payment routing. A ticker, shared coin ID, token list or provider wallet balance cannot establish identity or local liquidity.
 
 1. At network registration seed and verify the platform ID and native coin ID against `GET /asset_platforms`. Compare EVM `chain_identifier` with the numeric part of the network identifier. Configure non-EVM mappings explicitly. Base maps to `base` and its native ETH can share `ethereum` with other ETH deployments.
-2. Refresh the complete active catalog via `GET /coins/list?include_platform=true` every six hours. Resolve tokens by verified platform and canonical contract or mint. Normalize EVM addresses after validation. Preserve case on Solana. Multiple assets may map to `usd-coin`. Store one result per internal asset. A known mapping changing unexpectedly invalidates dependent evidence and requires re-verification.
-3. `listed` requires a verified match. `unlisted` requires confirmed absence from a complete catalog with a targeted lookup if necessary. `unknown` covers ambiguity, errors and incomplete data. Defer unknowns. Reject new unlisted assets and suspend new admissions for delisted assets while disabled by policy. A failed fetch cannot renew the previous snapshot.
-4. Keep `allow_unlisted_assets = false` initially. A future policy may admit an unlisted contract to verification with an approved alternative such as GeckoTerminal. Implement independent market checks and provider-specific batching first. Check whether the reference and the quote depend on the same underlying pool. Agreement between two APIs can reflect a single manipulated market. Enabling the flag alone must never create a pass. Chainlink or another source can corroborate a reference if separately validated. The launch path requires a listed mapping. Isolated test fixtures supply simulated listing evidence.
+2. Refresh the complete active catalog via `GET /coins/list?include_platform=true` every six hours. Resolve tokens by verified platform and canonical contract, mint, metadata object or issuing account. Use the verified native coin ID for native currency, including shared native prices on multiple EVM chains. Normalize EVM addresses after validation. Preserve case on Solana. Multiple assets may map to `usd-coin`. Store one result per internal asset. A known mapping changing unexpectedly invalidates dependent evidence and requires re-verification.
+3. `listed` requires a verified match. `unlisted` requires confirmed absence from a complete catalog with a targeted lookup if necessary. `unknown` covers ambiguity, errors and incomplete data. Defer unknowns. At launch decline new agreements in unlisted or delisted currencies. Continue tracking them for future changes. A failed fetch cannot renew the previous snapshot.
+4. Keep `allow_unlisted_assets = false` initially. A future policy may admit an unlisted currency to verification with an approved alternative such as GeckoTerminal. Implement independent market checks and provider-specific batching first. Check whether the reference and the quote depend on the same underlying pool. Agreement between two APIs can reflect a single manipulated market. Enabling the flag alone must never create a pass. Chainlink or another source can corroborate a reference if separately validated. Isolated test fixtures supply simulated listing evidence.
+
+Check the listing before accepting a new proposal target, offering judge compensation or a subscription, publishing denominations or lobbies, admitting a join, promoting a match and opening collection. Preserve previously signed targets and existing payment windows. A delisting blocks new obligations without changing a funded round, canceling a pending invoice or erasing a price history. A manual approval cannot bypass listing policy. Operational records may identify a fee asset, an unexpected transfer or a historical currency without authorizing it for contributions.
+
+The listing worker records the catalog result even for an unlisted asset. Keep the platform or coin ID null when none exists. For an unsupported platform distinguish confirmed catalog absence from an incomplete lookup. The pricing worker selects a separate reference provider by policy. With the launch setting, `listed` and a current mapping are required. With future opt-in, only `unlisted` plus a current, explicitly approved alternative source and matching evidence can enter pricing. `unknown` always defers. On any change of policy, mapping, listing status or selected price source, advance the affected version, invalidate prior passes and rerun the checks. Roll back by disabling the option and blocking further admissions, while retaining evidence and settlement access.
 
 ### Reference price schedule
 
@@ -435,7 +489,7 @@ One scheduled Go worker owns price traffic across all replicas sharing an allowa
 
 Parse decimal text exactly. Store USD per whole token, provider, mapping revision, provider observation time, fetch time and expiry by `asset_id`. Require a positive, finite price and a plausible source timestamp. A stale source fetched now is still stale. Missing entries in partial responses do not renew older observations. Reject conflicting or suspicious data, including an out-of-policy USDC peg, and alert. Set and test explicit peg bounds and source skew limits before activation. Use USDC/USD to translate dollar costs even for USDC itself. No implicit dollar parity.
 
-Initial configuration for a deployment with ten token batches and one native batch per hour follows. Account allowances are separate settings.
+The following sizing example assumes one token batch for each of the eleven managed networks and one shared native batch. Compute the real budget from enabled platforms, token volume and URL splits. Recalculate it as networks are added. Provision sufficient account capacity before launch. A request cap must never decide which networks the release implements.
 
 ```toml
 [pricing]
@@ -445,7 +499,7 @@ listing_catalog_ttl = "6h"
 allow_unlisted_assets = false
 token_batch_size = 515
 native_batch_size = 515
-max_regular_price_requests_per_hour = 11
+max_regular_price_requests_per_hour = 12
 max_extra_price_requests_per_hour = 1
 minimum_recoverability_bps = 9900
 early_recheck_minimum_bps = 9000
@@ -475,7 +529,7 @@ type Admission interface {
 
 These are interface sketches. Define `Candidate` by deployment, network, exact asset and share, provider mapping, account and funding mode, settlement method, treasury policy and policy version. Include actual terms and recipient preflight at the final check. The matcher consumes a decision and reason, with no exchange-specific arithmetic. A provider adapter returns expected and minimum outputs, input, fee breakdown, route, liquidity and simulation status, expiry, identity and reference to the original response. It never receives the round signing key.
 
-For EVM use 0x Swap API AllowanceHolder as the first REST adapter. Use `GET /swap/allowance-holder/price` for contribution liquidity and preliminary fee screening. Use `GET /swap/allowance-holder/quote` for the final exact maintenance-fee conversion check and, separately, before treasury execution. Validate chain, sell and buy addresses, sell amount, taker, recipient, allowance requirements, fees and deadline. Require `liquidityAvailable`, positive `minBuyAmount` and consistent `buyAmount`. Inspect `route.fills` and reject incomplete simulation, unsupported execution or unreliable evidence. Preserve issues and the original provider reference. An empty treasury during admission does not authorize ignoring an unresolved balance or allowance issue. Use a tested quote flow suitable for pre-trade checks or keep that route closed.
+On supported EVM networks use 0x Swap API AllowanceHolder as the first REST adapter. Use `GET /swap/allowance-holder/price` for contribution liquidity and preliminary fee screening. Use `GET /swap/allowance-holder/quote` for the final exact maintenance-fee conversion check and, separately, before treasury execution. Validate chain, sell and buy addresses, sell amount, taker, recipient, allowance requirements, fees and deadline. Require `liquidityAvailable`, positive `minBuyAmount` and consistent `buyAmount`. Inspect `route.fills` and reject incomplete simulation, unsupported execution or unreliable evidence. Preserve issues and the original provider reference. An empty treasury during admission does not authorize ignoring an unresolved balance or allowance issue. Use a tested quote flow suitable for pre-trade checks or keep that route closed.
 
 Admission obtains evidence only. Never approve, sign or broadcast a swap from matchmaking. Cache common requests, limit firm quote volume and confirm permission for quote-only evaluation with the provider. A quote for assessment can never be replayed for spending. A compatible Uniswap adapter could replace 0x. Circle wallet management, same-chain exchange routing and cross-chain transfers are distinct responsibilities. No bridge or TypeScript SDK is required for the initial Go path.
 
@@ -483,7 +537,7 @@ Admission obtains evidence only. Never approve, sign or broadcast a swap from ma
 
 Generate standard shares first. Apply a global floor of **5 USDC per seat** initially, raised by network policy and observed costs. A 10 USDC floor in examples is a stricter configuration. `minimum_units` is a technical or explicitly configured lower bound in the asset's base units. It does not substitute for current market evidence.
 
-Use exact decimal or rational arithmetic and compare by cross multiplication. For input asset `A` with `dA` decimals and output `B` with `dB`, let `P(A)` and `P(B)` be current USD prices per whole unit. Let `S` be one seat in input base units, `U` the network's approved USDC asset, and `T` the configured fee conversion target. All 11 planned Circle networks start with `T = U`, including direct gas funding unless a separately versioned native target is explicitly tested. Bitcoin has its own policy below.
+Use exact decimal or rational arithmetic and compare by cross multiplication. For input asset `A` with `dA` decimals and output `B` with `dB`, let `P(A)` and `P(B)` be current USD prices per whole unit. Let `S` be one seat in input base units, `U` the approved USDC reference asset, and `T` the configured local fee conversion target. Default to local Circle-issued USDC for both on every network with a verified deployment. Configure a benchmark explicitly where local USDC is unavailable.
 
 ```text
 F = 3 × (S / 50)                                 maintenance units on both shares
@@ -498,14 +552,14 @@ The cost floor estimate uses whole USDC throughout and helps prune candidates. I
 | Check | Exact input | Required result |
 | --- | --- | --- |
 | Reference floor | `S` of `A` | `reference(S,A,U) ≥ floor × 10^dU`. Require current listing, technical approval, prices and peg evidence. |
-| Realizable contribution | `S` of `A` into `U` | Local minimum output clears the same floor and the recoverability test. Neither the whole pool nor a unit price can stand in for this sale. |
+| Realizable contribution | `S` of `A` into `U` | The conservative minimum in USDC units clears the same floor and the recoverability test. Use the benchmark rule below only on a configured benchmark route. Neither the whole pool nor a unit price can stand in for this sale. |
 | Realizable fee | `F` of `A` into `T` | Independently pass recoverability for the exact 3% maintenance fee before separate expenses. Require an executable quote when converting. The judge's 2% is never included. |
 | Cost coverage | Minimum fee output in `T` | Subtract conversion costs outside the quote once. The remainder must cover all expected platform costs plus safety margin in `T`. No assumed savings from a future batch. |
 | Ability to pay | Actual pinned route | Check funding mode, measured setup, execution limits, refund path, budget reservation and availability. At collection verify the exact wallets and signed destinations. |
 
 **Identity conversions.** When the verified input and required output are the same asset ID, use the exact input as expected and minimum output. Record same-asset evidence. Omit that swap request and its conversion expense. Base USDC skips both calls. The 300,000-unit maintenance fee on a 5,000,000-unit share still has to cover costs. No symbol-based shortcut, including for a bridged or counterfeit USDC.
 
-**Other policies.** Direct funding normally uses separate native reserves with USDC as the treasury target. A future self-funded route configured to replenish native gas directly must name the exact same-network native asset as `T`, verify that fee leg and value costs in its units. The contribution still needs its USDC leg. Keep Bitcoin disabled until its separate BTC reserve, valuation and liquidity policy is approved. The intended exception retains fees in BTC, checks a price-based USDC floor using an explicit reference and validates BTC costs, miner inputs and dust limits. Do not invent a same-chain USDC market. The schema reserves a separate branch for this exception. Require an operator-approved, size-specific BTC market reference with a conservative realizable minimum and explicit expiry. The reference may use a USDC benchmark on another network for valuation only.
+**Other policies.** With local USDC, direct funding can still target USDC or explicitly select the local native asset to replenish gas. Without approved local USDC, set `valuation_mode = benchmark`. Use a verified USDC price in the same environment for valuation only. Require independent, size-specific market evidence of realizable value for this chain and asset, with minimum net proceeds normalized into USDC base units, a source, observation time and expiry. Apply the same floor and ratio. Never infer liquidity from the benchmark alone or construct a cross-chain swap. Require an exact, executable **local** fee quote into the configured treasury currency unless the fee is already in it. Choose an approved local asset with a tested treasury and funding path. Bitcoin uses this policy with BTC as its target and separate miner inputs. Changing valuation mode requires a new treasury policy and fresh assessments.
 
 **Worked example.** Two 100 XYZ contributions produce 190 XYZ for the winner, 6 XYZ maintenance and 4 XYZ judge compensation. At 0.12 USDC per XYZ, the share reference is 12 USDC and the fee reference is 0.72 USDC. Minimum outputs of 11.95 and 0.715 USDC respectively clear 99%. With 0.02 conversion expense, 0.30 round costs and 0.05 margin, `0.715 − 0.02 ≥ 0.35`. If selling 6 XYZ instead returns 0.70, the fee still covers costs but fails recoverability. A 60 XYZ batch quote cannot rescue it.
 
@@ -548,7 +602,7 @@ admit(candidate)                              inside the transition transaction
 
 Use a bounded refresh queue for active or requested shares. Discovery reads cached results and can enqueue missing work for the requested asset. Do not poll firm quotes for every generated denomination. A hidden lobby can become visible again after a requested assessment succeeds. Economic evidence is reusable across rounds with identical assumptions. At the final gate bind preflight to the specific round and terms. If actual destination costs exceed the assessment's allowance, require a fresh sufficient assessment and resize reservations before opening. A generic pass never overrides a failed preflight.
 
-For a diagnostic trace follow `rounds.collection_assessment_id → denomination_eligibility`. The route policy gives the funding mode and treasury policy. The three price IDs identify input, reference and target valuations. A null quote on a passed leg requires the [identity or Bitcoin rule](#evaluate-one-share-on-one-route). The event supplies the terms-specific preflight and capacity evidence. Historical replay uses these IDs, never the current offer list.
+For a diagnostic trace follow `rounds.collection_assessment_id → denomination_eligibility`. The route policy gives the funding mode and treasury policy. The three price IDs identify input, reference and target valuations. A null quote on a passed leg requires the [identity or benchmark rule](#evaluate-one-share-on-one-route). The event supplies the terms-specific preflight and capacity evidence. Historical replay uses these IDs, never the current offer list.
 
 [Contents](#contents)
 
@@ -558,7 +612,7 @@ For a diagnostic trace follow `rounds.collection_assessment_id → denomination_
 
 Prefer sponsored execution on tested routes. Keep the network's native fee currency, original settlement asset, reference currency, treasury target and billing currency separate. A sponsored Base round transfers USDC, consumes ETH on chain and leaves a USD bill. Selling to USDC does not settle that invoice.
 
-For the pilot, create two developer-controlled SCAs using `POST /v1/w3s/developer/wallets`. Use `BASE-SEPOLIA` in development and `BASE` in production, `accountType=SCA` and independent durable requests. If batching creation is later supported, preserve recovery and unambiguous seat assignment for each wallet. An ordinary externally owned EVM account (EOA) does not qualify for this route. The ERC-4337 path uses a bundler and a paymaster. Verify actual sponsorship for the specific account, policy and operation. Treat Solana and Aptos EOAs as independent candidate integrations.
+For sponsored EVM transfers, create two developer-controlled SCAs using `POST /v1/w3s/developer/wallets`. Use the environment-specific chain code, for example `BASE-SEPOLIA` or `BASE`, `accountType=SCA` and independent durable requests. If batching creation is later supported, preserve recovery and unambiguous seat assignment for each wallet. An ordinary externally owned EVM account (EOA) does not qualify for this route. The ERC-4337 path uses a bundler and a paymaster. Verify actual sponsorship for the specific account, policy and operation. Validate Solana and Aptos EOA sponsorship independently. On a [directly funded](#direct-funding) managed route the platform supplies gas and Circle still submits the transfer. Budget direct funding separately for any future signing-only route.
 
 * Enable and test the per-network sponsorship policy and funded billing method. Verify testnet defaults and mainnet activation separately. Configure daily value, daily operations, blocked addresses and per-operation limits. For eligible requests use the ordinary transfer API. No separate sponsorship call appears in the business flow.
 * Use `POST /v1/w3s/transactions/transfer/estimateFee` before commitment and refresh execution estimates before `POST /v1/w3s/developer/transactions/transfer`. Enforce an application cap even on the first outgoing transfer, where the provider cap may not apply. Model deployment on B's consolidation and A's first payout, or on the funded wallet's refund. Measure fresh and subsequent operations separately. Include rollup data costs as applicable.
@@ -622,7 +676,7 @@ expires_at=2027-01-15T12:05:00Z
 round_id=R1
 ```
 
-Use UTF-8, LF including a final LF, one blank line after the first line, lowercase UUIDs, decimal integers without leading zeros, UTC seconds ending in `Z` and explicit `null` for absent fields. Use the network adapter's canonical address spelling. Encode free text as JSON strings with control characters escaped and ordered lists as compact JSON arrays with fixed field order. Reject duplicate, unknown, omitted or trailing fields. A command binds one deployment, signer, action, subject and all behavior-changing parameters, including path IDs, query filters, pagination and concurrency guards. Pin action-to-route mappings and renderer versions. Freeze signed deadlines at UTC whole-second precision before rendering and persist those same values. Compare live server time without rounding it down. Reconstruct the expected bytes from the request and authoritative records. Require byte equality, a valid signature, timely acceptance and permission. A valid signature alone confers no role. A `read_round_terms` command for R1 cannot authorize R1 or disclose R2. Use one verification entry point with a scheme-specific implementation. Only the action's handler can apply its resource and role checks.
+Use UTF-8, LF including a final LF, one blank line after the first line, lowercase UUIDs, decimal integers without leading zeros, UTC seconds ending in `Z` and explicit `null` for absent fields. Use the network adapter's canonical address and currency locator spelling. Encode free text as JSON strings with control characters escaped and ordered lists as compact JSON arrays with fixed field order. Reject duplicate, unknown, omitted or trailing fields. A command binds one deployment, signer, action, subject and all behavior-changing parameters, including path IDs, query filters, pagination and concurrency guards. Pin action-to-route mappings and renderer versions. Freeze signed deadlines at UTC whole-second precision before rendering and persist those same values. Compare live server time without rounding it down. Reconstruct the expected bytes from the request and authoritative records. Require byte equality, a valid signature, timely acceptance and permission. A valid signature alone confers no role. A `read_round_terms` command for R1 cannot authorize R1 or disclose R2. Use one verification entry point with a scheme-specific implementation. Only the action's handler can apply its resource and role checks.
 
 * **Transport.** Use TLS. Send `message` and `signature` in the JSON body for POST, PATCH and PUT. For GET and DELETE send `1F91D-Command` (unpadded base64url of message bytes) and `1F91D-Signature`. Use prefixed hex for EIP-191 signatures and standard base64 for Ed25519 signatures and BIP-322 simple proofs. Redact both fields and headers. Never place proofs in URLs. For every mutation set `Idempotency-Key` to the signed nonce UUID.
 * **Restricted reads.** Apply a short lifetime, for example at most 60 seconds from server time. Verify and authorize against one consistent snapshot. Atomically insert `(signer, nonce, expires_at)` into `read_nonces` on the shared primary. After any lock wait recheck expiry. Commit the reservation before releasing data. Reject duplicates and expired requests across replicas. Delete expired rows using the same database clock. Use a fresh nonce on retry, `Cache-Control: private, no-store` and no durable receipt, response or authorization. Read and mutation actions are disjoint.
@@ -663,7 +717,7 @@ Use the [shared format](#one-signed-command-format) for all 20 mutation actions.
 | Action | Signed fields after the header |
 | --- | --- |
 | `publish` | Proposal ID, revision, independent targets sorted by asset ID, shared targets sorted by group ID with amounts and sorted member IDs, title, plan and verification method |
-| `discover_asset` | Network and canonical token contract |
+| `discover_asset` | Network and canonical currency locator in `token_address`, explicitly null for the native coin. The adapter resolves and validates the standard. |
 | `create_lobby`, `quick_play` | Proposal ID and revision, ruleset ID or template, asset and share, any asset assertion, selection method and exact judge or sorted trusted set. Quick play explicitly permits either joining or hosting. |
 | `join_lobby` | Lobby ID, expected version, exact offer and judge, proposal ID and revision |
 | `leave_lobby` | Lobby ID, membership ID and expected match ID or null |
@@ -692,10 +746,10 @@ Freeze the following common fields once per round, using the same rendering rule
 | --- | --- |
 | Identity | Lobby, match, round and ruleset IDs |
 | Asset | Asset ID, stable network identifier, environment, symbol, asset type, token address or null, program where applicable, decimals, finality policy version and required depth if applicable |
-| Participants in seat order | Seat, signer, proposal ID, revision, publication hash, endorsement and preference references, unique deposit destination, explicit refund and award destinations. For SPL include each owner and resolved ATA. |
+| Participants in seat order | Seat, signer, proposal ID, revision, publication hash, endorsement and preference references, unique deposit destination, explicit refund and award destinations. Include each owner and resolved token account when required by the standard, including SPL ATAs. |
 | Payment | Contribution per seat, total pool, maintenance and judge basis points, amounts, both recipients and resolved token accounts, judge payout authorization ID or null for hosted, net award, who covers network costs and settlement method (`consolidate` with one share from seat 2 to seat 1, or Bitcoin `joint_spend` with both inputs) |
 | Decision | Judge signing identity, mode, selection method, template ID, criteria, policy for a missing judge or dispute and whether partial funding is acceptable |
-| Time and failure | Authorization and decision deadlines, collection rule, EVM or Aptos funding cutoff, or position kind and exclusive-end range for Solana slots or Bitcoin heights, deposit eligibility, timeout and refund policy |
+| Time and failure | Authorization and decision deadlines, collection rule, timestamp cutoff or position kind and exclusive-end range under the [network policy](#collection-windows-and-finality), deposit eligibility, timeout and refund policy |
 | Consent | Explicit permission for the full contribution to fund either proposal, even if the signer's own project receives nothing. Any payer may fund a seat. Only one exact deposit counts. Any refund goes to the signed refund destination |
 
 Exclude provider names, provider wallet and token IDs, API settings, priority and credentials from the agreement. Pin the actual network, underlying token and destinations. Use the match ID and seat as the endorsement reference. Set endorsement expiry to `review_by` and authorization expiry to `authorize_by`. These deadlines govern acceptance of the signatures. An accepted pair remains evidence through payment and settlement. No separate `terms_digest` is needed when the full common text is included. Comparing messages byte for byte requires removing only the personal header and signing seat.
@@ -708,8 +762,8 @@ For every mutation render the expected bytes from locked records, including acti
 
 | Method and route | Behavior |
 | --- | --- |
-| `GET /networks` · `GET /assets?network=eip155:8453` · `GET /rulesets?asset_id=U1` | Discover networks, exact token identifiers, precision and previously resolved offers eligible for new lobbies. Omit routes and provider credentials. Each ruleset fixes one asset and its settlement policy. |
-| `POST /assets/discover` | Supply `network` and `token_address`. Return the discovery ID and admission state. Repeated requests for a contract share one review. |
+| `GET /networks` · `GET /assets?network=eip155:8453` · `GET /rulesets?asset_id=U1` | Discover enabled networks with family and current availability, exact currency locators, standards, precision, listing status and eligible offers. Distinguish supported networks from assets currently open for funding. Never advertise an unlisted currency as eligible at launch. Omit routes and provider credentials. Each ruleset fixes one asset and its settlement policy. |
+| `POST /assets/discover` | Supply `network` and `token_address` for any registered standard or null for native currency. Check the [deployment manifest](#network-coverage) before queuing work. Return `422 NETWORK_UNRESOLVED` for an unknown chain or `422 NETWORK_UNAVAILABLE` for a known disabled chain, including signing-only routes at launch. Return `202` and a discovery ID while currency checks run. Include the listing and admission states when available. Repeated requests for the same network and currency share one review. |
 | `GET /assets/discoveries/{id}` | Poll public review status. Omit requester details, raw results and provider data. |
 | `GET /ruleset-templates` · `GET /assets/{id}/denominations` | List active policy versions and eligible amounts in base units. Generate choices without persisting the cross product. |
 | `GET /asset-groups` | Discover approved member IDs, environment and precision for shared goals. Show current availability separately from membership. |
@@ -734,8 +788,8 @@ For every mutation render the expected bytes from locked records, including acti
 | `GET /judges?asset_id=U1&mode=external` · `GET /judges/{id}` | Filter discovery by eligibility and mode. Show profile, availability, aggregate counts and values by asset, keeping private evidence restricted. |
 | `GET /judges/{id}/assets` · `GET /me/judge/payout-wallets` | List supported assets or the authenticated judge's current destinations. |
 | `PUT /me/judge/payout-wallets/{asset_id}` · `DELETE /me/judge/payout-wallets/{asset_id}` | Register, replace or disable an external destination using a signed command. Compare the previous assignment under lock. |
-| `POST /me/judge/subscriptions` | Request a term at the configured price. Return `202` with a status link while the wallet is provisioning. Once ready, return the pending request ID, asset ID, payment deadline, address and amount. |
-| `GET /me/judge/subscriptions` · `GET /me/judge/subscriptions/{id}` | Read the current quote and expiry, collection wallet readiness, payment history, coverage and verified receiving instructions for an open request. Hosted judges are exempt. |
+| `POST /me/judge/subscriptions` | Request a term at the configured price. Return `202` with a status link while the wallet is provisioning. Once ready, return the pending request ID, asset ID, time or position bounds, required finality, receiving instructions and amount. |
+| `GET /me/judge/subscriptions` · `GET /me/judge/subscriptions/{id}` | Read available listed subscription assets, current quotes and expiry, collection wallet readiness, payment history, coverage and verified receiving instructions for an open request. Hosted judges are exempt. |
 
 For example, a judge can authorize a new receiving account with `PUT /v1/me/judge/payout-wallets/U1`. Here and below, sample IDs, messages and signatures are abbreviated.
 
@@ -979,7 +1033,7 @@ Use `expected_version` for a direct join based on an advertised listing. For rev
 
 The direct join and quick-play handlers share a seat allocation routine. Quick play locks the chosen ruleset and looks for the oldest open lobby with that exact ruleset, an acceptable judge, space and no active membership for the caller. Both paths require an enabled network and asset, a verified route for the exact share and an owned proposal explicitly accepting that asset. Recheck availability under lock during promotion. Disabling an asset blocks new admissions and promotions. Keep the adapter available for existing obligations.
 
-After the relevant parent locks, lock the admission, template and selected mapping in consistent order before relying on current verification. Read eligibility again in a new statement. Verification publishers take the same admission lock and never acquire parent locks while holding it. Apply the [economic gate](#evaluate-one-share-on-one-route) to the exact share on each admission. Serialize price publication on the affected catalog rows, locking all asset IDs in order. Snapshot references to remote results before taking locks. After waiting, read the active policy, price IDs, latest assessment and reservation in a fresh statement and compare expiry with the database clock. During a join and promotion recheck asset status, judge status and route viability. Lock the judge before changing any of its wallet associations. Serialize renewals on that judge. Never hold a lock during provider calls or model evaluation. Lock an existing round before taking any of its wallet locks. A wallet worker must discover the parent first and reacquire all locks in this order.
+After the relevant parent locks, lock the admission, template and selected mapping in consistent order before relying on current verification. Read eligibility again in a new statement. Verification publishers take the same admission lock and never acquire parent locks while holding it. Apply the [economic gate](#evaluate-one-share-on-one-route) to the exact share on each admission. For every new asset commitment lock the execution policy and then the listing policy for shared access, followed by the affected catalog rows in asset ID order. Catalog, pricing and policy writers use the same order and exclusive locks on the rows they change. Recheck listing validity and source after any wait. Snapshot references to remote results before taking locks. After waiting, read the active policy, price IDs, latest assessment and reservation in a fresh statement and compare expiry with the database clock. During a join and promotion recheck asset status, judge status and route viability. Lock the judge before changing any of its wallet associations. Serialize renewals on that judge. Never hold a lock during provider calls or model evaluation. Lock an existing round before taking any of its wallet locks. A wallet worker must discover the parent first and reacquire all locks in this order.
 
 ```text
 join(lobby, actor, proposal, revision)
@@ -1039,11 +1093,11 @@ finish_provisioning(round)
 
 authorize(round, actor, message, signature)
   verify the envelope and prepare any network observations outside the transaction
-  for BTC or Solana, read the current height or slot
+  for a position or depth window, read the current chain position
   begin with receipt, lock round, read frozen terms and authorizations
   require AUTHORIZING and time before authorize_by
   verify caller, signature, asset, both payment instructions and exact terms
-  for BTC or Solana, require a fresh network position below first_position before opening collection
+  for a position or depth window, require a fresh network position below first_position before opening collection
   insert shared authorize record and round_authorizations link for (round, seat)
   if both seats authorized
       join both links to authorizations and verify both messages against the same frozen terms
@@ -1082,7 +1136,7 @@ Use [admissible routes](#market-evidence-and-route-policy) for discovery, admiss
 
 ```postgresql
 SELECT provider_asset_id, provider_id, network_id, family, adapter,
-       provider_identifier, account_type, provider_token_id, verification_id,
+       provider_identifier, account_type, provider_token_id, verification_id, execution_mode, execution_profile,
        route_policy_id, assessment_id, assessment_expiry, funding_mode,
        settlement_method, supports_fee_sponsorship, supports_joint_spend
 FROM admissible_routes
@@ -1090,9 +1144,9 @@ WHERE asset_id = $1 AND share_units = $2::asset_amount
 ORDER BY priority, provider_asset_id;
 ```
 
-Lower priority numbers win. In order, check each candidate against locally registered adapter capabilities, independent wallets, supported settlement methods, token semantics, fee funding, full refunds and finality evidence. Prefer a tested route with a managed transfer lifecycle. The view requires creation, monitoring, balances, deposits, withdrawals, transfers **and provider broadcasting**. Acceleration, cancellation and typed signing are optional. A new route stays disabled until verified. The view is a shortlist. The service must check the full versioned policy, sponsorship limits, treasury readiness and capacity. Do not perform a remote health check while holding database locks.
+Lower priority numbers win. In order, check each candidate against locally registered adapter capabilities, independent wallets, supported settlement methods, token semantics, fee funding, full refunds and finality evidence. Require managed execution at launch. Never fall back to signing-only execution on a provider outage. The view requires wallet creation plus a complete transfer, broadcast, balance, monitoring and recovery path. A managed route uses the provider lifecycle. After [explicit activation](#enabling-a-signing-only-network), an application route combines a verified signer with a tested network adapter. A signer alone cannot qualify. Acceleration, cancellation and typed signing are optional. A new route stays disabled until verified. The view is a shortlist. The service must check the full versioned policy, sponsorship limits, treasury readiness and capacity. Do not perform a remote health check while holding database locks.
 
-Pin the first eligible mapping, immutable route policy including funding mode and method, promotion assessment and current verification ID on the round. The final check may use refreshed evidence under that same pinned policy. A superseded policy blocks advancement before collection. Insert the same mapping for both wallet jobs before any external call. The round trigger rechecks the policy and assessment. The wallet trigger takes shared locks on the underlying route. If a concurrent change invalidates it, roll back and repeat selection in a fresh transaction. With no usable route, keep the review open until its deadline and return retryable `503 PAYMENT_ROUTE_UNAVAILABLE` without committing the second endorsement or a receipt for that transient failure. A priority change can affect the next selection without rerouting the one underway.
+Pin the first eligible mapping with its execution mode and network adapter profile, immutable route policy including funding mode and method, promotion assessment and current verification ID on the round. The final check may use refreshed evidence under that same pinned policy. A superseded policy blocks advancement before collection. Insert the same mapping for both wallet jobs before any external call. The round trigger rechecks the policy and assessment. The wallet trigger takes shared locks on the underlying route. If a concurrent change invalidates it, roll back and repeat selection in a fresh transaction. With no usable route, keep the review open until its deadline and return retryable `503 PAYMENT_ROUTE_UNAVAILABLE` without committing the second endorsement or a receipt for that transient failure. A priority change can affect the next selection without rerouting the one underway.
 
 **Switching providers.** Suppose Ethereum USDC rounds 501–503 use Circle. Enable and test a second mapping, then change priority or disable the old route for admissions. Round 504 can use Fireblocks. Rounds 501–503 continue to load their original mapping by ID, including both external wallet references, even for refunds, reconciliation and post-retirement monitoring. Bypass the eligibility view for those lookups. Keep the account, credentials and adapter available. If the old provider is unreachable, pause affected work and reconcile. A new provider may lack signing access to an existing wallet. Never switch a pinned wallet or resend an uncertain payment via a fallback.
 
@@ -1100,9 +1154,20 @@ Pin the first eligible mapping, immutable route policy including funding mode an
 
 Each platform wallet has one durable request in `wallet_provisioning`. External wallets skip this queue. Each reserved address has a stable operation ID. Serialize address allocation through the wallet job. Each consolidation, award, fee or refund transaction has a durable submission ID, which may cover multiple outputs. Select due work in parent lock order using [`FOR UPDATE SKIP LOCKED`](https://www.postgresql.org/docs/15/sql-select.html#SQL-FOR-UPDATE-SHARE). Check the committed phase and execution authority, increment the work item's generation, set an in-flight lease and commit before any external call. Recheck the generation and operation ID under the same parent and wallet locks when applying the response.
 
-For a provider such as Circle, supply the wallet UUID for [wallet creation](https://developers.circle.com/api-reference/wallets/developer-controlled-wallets/create-wallet) and the submission UUID for [payment](https://developers.circle.com/api-reference/wallets/developer-controlled-wallets/create-developer-transaction-transfer). For Bitcoin, persist a recoverable wallet reference and the derivation reference for each wallet before asking for an address. Record each result under its operation ID and set `provisioned_at` and the wallet job to `succeeded` only after its own receiving address is verified. Verify that each returned address belongs to that same wallet. An ambiguous result or expired lease goes to `unknown`. Reconcile the original operation. When no safe retry exists, hold the affected operation for reconciliation. Never create a replacement wallet, allocate a replacement address or submit another spend merely because an API call timed out.
+For a provider such as Circle, supply the wallet UUID for [wallet creation](https://developers.circle.com/api-reference/wallets/developer-controlled-wallets/create-wallet) and, on managed routes, the submission UUID for [payment](https://developers.circle.com/api-reference/wallets/developer-controlled-wallets/create-developer-transaction-transfer). For Bitcoin, persist a recoverable wallet reference and the derivation reference for each wallet before asking for an address. Record each result under its operation ID and set `provisioned_at` and the wallet job to `succeeded` only after its own receiving address is verified. Verify that each returned address belongs to that same wallet. An ambiguous result or expired lease goes to `unknown`. Reconcile the original operation. When no safe retry exists, hold the affected operation for reconciliation. Never create a replacement wallet, allocate a replacement address or submit another spend merely because an API call timed out.
 
 `ready` means queued for provisioning. `in_flight` means a worker holds a timed lease. `unknown` requires a lookup by operation ID before any retry. Use `succeeded` only after the provider reference and required addresses have been verified. A definitive failure is `failed`. Stop unsent work with `stopped`. Keep `wallets.retired_at` separate from job state. A late callback can establish custody of a retired wallet without reopening it.
+
+### Application broadcasts
+
+**Future extension.** Only implement this workflow when enabling [signing-only networks](#signing-only-networks). At launch use the managed [provider operations](#durable-provider-operations) for consolidations, awards, fees, refunds and operating transfers.
+
+For NEAR and generic EVM, the [Circle signing flow](https://developers.circle.com/wallets/sign-transactions) returns signed material to the payment worker. The worker owns broadcast and recovery. Keep custody, broadcast and observation separate in the implementation. Use the same operation IDs and payment state machine for both execution modes.
+
+1. Resolve the pinned wallet, network profile, chain fingerprint and authorized operation from durable records. Require an independently verified RPC connection, archival or indexed scan path, fee estimate, fee funding and current signing authority. For each operation serialize nonce allocation by network and wallet, including the access key on NEAR. Reconcile pending transactions before assigning another nonce.
+2. Persist the exact unsigned payload reference, chain, signer, nonce, fees, validity bounds, destination and operation ID. Request a Circle transaction signature only for those bytes. Verify the decoded signed transaction against the committed intent. Store the signed payload in restricted storage and persist its hash and reference **before** any send. Never log replayable material.
+3. Broadcast via the configured node. Look up uncertain results using the original hash and network. A retry can rebroadcast identical signed bytes while valid. An expired transaction needs proof that it cannot still settle, reconciliation of the original nonce and effects, and a new audited attempt under the same logical operation. Never blindly sign a replacement. Reject conflicting results and hold for reconciliation.
+4. Scan continuous finalized history independently of provider callbacks, check actual balances and movements, and reconcile fees from network receipts. Include setup, approvals and treasury sales using the appropriate signer. The [broadcast journal](#broadcast-attempts) tracks attempts for all these operations. Retain the adapter and credentials for retired routes with outstanding obligations.
 
 ### Hosted work and subscription payments
 
@@ -1144,13 +1209,19 @@ type ProviderAdapter interface {
 
 Keep network implementations under `internal/payment/networks/` and provider clients under `internal/payment/providers/`. Use the address returned at wallet creation if available. Otherwise request the wallet's unique address. Reuse its operation ID when reconciling. Provider-specific account setup, including any sponsored ATA creation, is durable work under `wallet_provisioning`. Use a separate deterministic operation ID for each setup action and retain the external reference and result in the operational event history.
 
-The provider adapter handles credentials, external IDs, pagination, managed broadcasting and status lookups. Translate integer units exactly at its boundary. For example, [Circle transfers](https://developers.circle.com/api-reference/wallets/developer-controlled-wallets/create-developer-transaction-transfer) take a decimal string in whole token units. The `9500000`-unit award becomes `"9.5"` for six-decimal USDC. Use the pinned wallet ID and either the configured token ID or the required network and token address. Reject conflicting metadata and conversions that lose precision.
+The provider adapter handles credentials, external IDs, pagination and managed requests. For the future [application mode](#application-broadcasts) compose it with a transaction builder, signer, node broadcaster and independent chain reader behind the same `ProviderAdapter` interface. Implement `ListTransfers` and `GetBalance` from the network reader and `GetOperation` from the journal and chain status. Never call a managed transfer endpoint for a signing-only integration. Translate integer units exactly at its boundary. For example, [Circle transfers](https://developers.circle.com/api-reference/wallets/developer-controlled-wallets/create-developer-transaction-transfer) take a decimal string in whole token units. The `9500000`-unit award becomes `"9.5"` for six-decimal USDC. Use the pinned wallet ID and either the configured token ID or the required network and token address. Reject conflicting metadata and conversions that lose precision.
 
 The network adapter validates evidence from the provider or a separate read-only node or indexer. Use an independent reader if the provider lacks raw receipts, inner instructions, observed transfer details, finality or contiguous history. A webhook can expedite a scheduled scan. Provider status and balance changes alone cannot establish a deposit or payout. Preserve the raw references needed for independent verification. Review provider eligibility, custody, recovery, regulatory obligations and the [release gates](#release-gates) before real-value use.
 
 ### Network-specific rules
 
 **EVM.** Check the destination assigned to the seat. For a native payment check the successful top-level sender, recipient and value on the intended chain. Exclude native internal transfers in the first implementation. If an SCA path requires internal native movements, disable that asset and account combination until an adapter can verify those effects. For [ERC-20 payments](https://eips.ethereum.org/EIPS/eip-20#transfer-1), check the successful receipt, emitting token contract, event sender, recipient and base-unit amount. Validate actual token debit and credit with transaction-level state changes or replay. Hold ambiguous movements. Record the observed owner when available. A relayer's transaction sender can differ from the token owner. Select the finality policy per network, including rollup settlement requirements. Treat acceleration and cancellation as unavailable on the initial Arbitrum route. A pending payment remains subject to reconciliation.
+
+**Generic EVM (future).** Use a fresh developer-controlled EOA for each seat. Bind the verified chain ID into every signed transaction. [Circle wallet addresses can coincide across EVM chains](https://developers.circle.com/wallets/signing-apis). Check the chain ID inside the signed payload and again at the RPC endpoint. Partition nonces and balances by chain and address. Use the registered finality policy even when two chains share the same Circle code. Fund gas directly and verify the same ERC-20 or native effects as above.
+
+**NEAR (future).** Use the exact [NEAR wallet key and sender account](https://developers.circle.com/wallets/sign-transactions). Provision and fund a distinct implicit account per seat or bind the wallet's public key to its own controlled account. Verify the on-chain access key and permission before accepting funds. Use the account ID as the receiving destination. Check the network, current access-key nonce, recent block hash and transaction encoding. Budget native NEAR separately for account setup, gas, storage and required attached deposits.
+
+For [native transfers](https://docs.near.org/integrations/exchange-integration) check the exact amount in yoctoNEAR. For fungible tokens pin the NEP-141 contract account, verify registration and storage for each recipient and validate a direct [`ft_transfer`](https://docs.near.org/web3-apps/tutorials/wallet-login) including its attached one yoctoNEAR. Match predecessor, receiver, contract and token balance changes. Classify storage, attached funds, gas refunds and operating transfers separately. Inspect the [final execution outcomes of receipts](https://docs.near.org/integrations/errors/introduction), including any failed or compensating effects. A submitted transaction or an intermediate success cannot establish a deposit. Hold unresolved asynchronous flows and never credit a reversible intermediate transfer.
 
 **Arc.** Register one USDC funding asset through the six-decimal ERC-20 interface. The native gas balance has 18 decimals and represents the same funds. Store its provider alias in the fee configuration. One accounting unit equals `10^12` native units. Reserve gas from separately supplied funds, keep native remainders in fee accounting and never sum these two balance views or credit both representations of one payment. An unsupported native deposit is an exception. See [Arc integration guidance](https://docs.arc.io/integrate).
 
@@ -1174,11 +1245,13 @@ Both contributors sign a policy version with a stable interpretation for the lif
 | `erc20_log` | Transaction hash and receipt log index on the canonical chain | Same EVM policy |
 | `sol_transfer`, `spl_transfer` | Full base58 [first signature](https://solana.com/docs/core/transactions/transaction-structure) encoding 64 bytes, and instruction ordinal | Slot at [finalized commitment](https://solana.com/docs/rpc) |
 | `apt_transfer`, `fa_transfer` | Aptos transaction hash and matched deposit event index | Committed ledger version and transaction timestamp |
+| `near_transfer`, `nep141_transfer` (future) | Original transaction hash and stable movement ordinal within its receipt graph. Retain executing receipt ID and action or event index. | Finalized block of the actual credit and completed receipt outcomes |
 | `btc_output` | Bitcoin transaction ID and output index (`vout`) | Active-chain height and signed minimum [confirmation depth](https://developer.bitcoin.org/devguide/payment_processing.html#verifying-payment) |
 
-Normalize 32-byte transaction hashes to lowercase prefixed hex, using Bitcoin's display byte order. Retain Solana's full signature. Enumerate Solana top-level instructions in order, including each instruction's [inner instructions](https://solana.com/docs/rpc/json-structures) immediately after it in execution order. Count all instructions before filtering and preserve the original outer and inner indexes. Never classify the same movement twice. Reject failed transactions. If necessary evidence is missing, retry the scan or hold.
+Normalize 32-byte transaction hashes to lowercase prefixed hex, using Bitcoin's display byte order. Retain Solana's full signature and, for the future NEAR adapter, chain-native hashes. For NEAR traverse receipt children in protocol order, then action and event order within each receipt, counting movements before wallet filtering. Keep the same ordinal across providers and restarts. Deduplicate the same logical movement seen in both logs and state changes. Enumerate Solana top-level instructions in order, including each instruction's [inner instructions](https://solana.com/docs/rpc/json-structures) immediately after it in execution order. Count all instructions before filtering and preserve the original outer and inner indexes. Never classify the same movement twice. Reject failed transactions. If necessary evidence is missing, retry the scan or hold.
 
 * **EVM and Aptos.** Use the canonical block or committed transaction timestamp in `[collect_from, fund_by)`. Advance the scan through a finalized block or committed version at or beyond the deadline before closing for underfunding.
+* **NEAR (future).** Apply the same time window using the block timestamp of the executing receipt that credits the destination. Cover all applicable shards through the finalized cutoff and resolve pending receipt effects for credits in that interval.
 * **Solana and Bitcoin.** Sign a future `[first_position, end_position)` interval in slots or block heights. Only Bitcoin requires `confirmations`. Solana uses slots because [block time is an estimate](https://solana.com/docs/rpc/http/getblocktime). Before opening collection, obtain a fresh tip outside the round lock and require it to be below the start. Cancel a missed window. Only instruct payment after both signatures and when the next position can qualify. Scan through `end_position - 1` at the required finality. For skipped Solana slots require evidence of the skip against finalized history. An unavailable block is a gap, never proof of a skip. Store the last produced block reference with the covered slot watermark.
 
 ### Deposit attribution and refunds
@@ -1195,7 +1268,7 @@ Under the round lock insert the `refund` outcome, one submission from the funded
 
 **Consolidate for an award.** When the signed method requires consolidation, the decision transaction creates one `consolidate` submission from seat 2 and queues the three logical payouts against seat 1. In `SETTLING` move exactly one accepted share from wallet 2 into wallet 1, independent of which contributor won. Leave any unexpected balance for reconciliation. Check the actual source wallet, destination, token accounts, asset, exact amount and finality. For BTC verify the spent output belongs to wallet 2. Keep its miner fees separate. Save the finalized transfer once as consolidation evidence. Exclude it from deposits, fees, judge statistics and proposal progress. Keep payouts blocked while the result is uncertain. Reconcile the same submission after a crash. A failed consolidation leaves the obligation on hold.
 
-**Pay and confirm.** Before the first payout verify both shares in wallet 1 after consolidation or the reserved inputs across both wallets for `joint_spend`. Check the platform fee budget for either method. Pay 95% to the winner, 3% to the maintenance treasury and 2% to the frozen judge destination. Hosted judging sends both fees to the same treasury in separate transfers or distinct outputs. Preserve a separate finalized movement for each. A supported Bitcoin route must preserve all three outputs even when two scripts coincide. For EVM, Solana and Aptos, submit each separately. For BTC, use one three-output payout submission. With `joint_spend` it spends both deposits directly and is the only award submission. A refund always spends from the funded wallet only. Reserve and verify all input outpoints, account for network fees and any change, and pin the output mapping. Verify the wallet spend before confirming any output. Record all three Bitcoin confirmations atomically. An account network can confirm an award while a fee is pending. For each subsequent operation reconcile already paid and in-flight amounts against the original pool. Retry only the unresolved operation.
+**Pay and confirm.** Before the first payout verify both shares in wallet 1 after consolidation or the reserved inputs across both wallets for `joint_spend`. Check the platform fee budget for either method. Pay 95% to the winner, 3% to the maintenance treasury and 2% to the frozen judge destination. Hosted judging sends both fees to the same treasury in separate transfers or distinct outputs. Preserve a separate finalized movement for each. A supported Bitcoin route must preserve all three outputs even when two scripts coincide. For managed EVM, Solana and Aptos, submit each separately through Circle. For BTC, use one three-output payout submission. With `joint_spend` it spends both deposits directly and is the only award submission. A refund always spends from the funded wallet only. Reserve and verify all input outpoints, account for network fees and any change, and pin the output mapping. Verify the wallet spend before confirming any output. Record all three Bitcoin confirmations atomically. An account network can confirm an award while a fee is pending. For each subsequent operation reconcile already paid and in-flight amounts against the original pool. Retry only the unresolved operation.
 
 **Pause and retire.** If the judge misses the deadline, the chain stalls or evidence conflicts, preserve the phase and follow the signed dispute policy. Never switch judges or start a refund while an award may be in flight. Retire both wallets on a terminal outcome. Never reuse a retired wallet or address. Continue monitoring all addresses, including any recovered after cancellation.
 
@@ -1205,9 +1278,9 @@ Under the round lock insert the `refund` outcome, one submission from the funded
 
 ### Inventory and authority
 
-Use approved Circle-issued USDC as both the reference unit and the standard treasury target on each planned Circle network. Make the target configurable per network. Its exact asset ID matters. Expose peg risk, inventory value and costs in reports. Keep balances separate by environment, network, treasury account and token. The [Bitcoin policy](#evaluate-one-share-on-one-route) is separate. An intermediate WETH hop can route XYZ to USDC without maintaining an intermediate position. Additional hops can cost more. Neither a pool's existence nor a liquid gas currency proves this sale will work.
+Use approved Circle-issued USDC as the reference and default local treasury target where available. For networks without a verified local deployment, apply the [benchmark and local target rules](#evaluate-one-share-on-one-route). Make the target configurable per network. Its exact asset ID matters. Expose peg risk, inventory value and costs in reports. Keep balances separate by environment, network, treasury account and token. Use the same local target rule for Bitcoin with separate miner costs. An intermediate WETH hop can route XYZ to USDC without maintaining an intermediate position. Additional hops can cost more. Neither a pool's existence nor a liquid gas currency proves this sale will work.
 
-For USDC alone, report confirmed maintenance directly from `payouts` and skip conversion. Before enabling a non-target asset, implement the ledger and an hourly `internal/treasury` worker. The signer has access only to allowlisted treasury accounts, approved trades and earned inventory. A provider can manage these accounts separately from single-asset collection wallets. Keep bridging, cash withdrawal, operating reserve replenishment and billing outside this worker.
+Ship the ledger and hourly `internal/treasury` worker at launch. Report confirmed maintenance directly from `payouts`, including target-currency receipts that skip conversion. The signer has access only to allowlisted treasury accounts, approved trades and earned inventory. A provider can manage these accounts separately from single-asset collection wallets. Keep bridging, cash withdrawal, operating reserve replenishment and billing outside this worker.
 
 A reconciler joins `payouts`, `rounds`, `finalized_transfers`, the pinned policy and the receiving treasury account. Insert one receipt for each confirmed `maintenance_fee` from a completed round, idempotent on `payout_id`. Re-scan after crashes. Preserve the actual transfer and receipt time, asset, original units and intended target. Even if a payment confirmed first, wait for round completion before reserving it for sale. Exclude judge fees including hosted ones, subscriptions, deposits, gas money, unknown credits and principal. Never infer saleable units from a balance. Identity receipts need no order.
 
@@ -1217,11 +1290,11 @@ A reconciler joins `payouts`, `rounds`, `finalized_transfers`, the pinned policy
 2. **Reserve.** Lock the selected receipts in deterministic order and recalculate the free units after waiting. Subtract all allocations except definitively released orders, including consumed units. Commit a batch and its exact allocations in one transaction. The sum must equal the order input. Verify the actual wallet balance covers this and other obligations outside the locks.
 3. **Preflight.** Test an exact batch price, available allowance, gas or sponsorship and available trade capacity. Check route, chain, network-specific token identifiers, taker, spender, recipient, transaction target, calldata, value, expected and minimum proceeds, expiry and costs against the current allowlist and policy. Reject unauthorized calls or transfers. Limit any allowance to the required amount and approved spender. Verify the allowance target separately from the execution target.
 4. **Authorize.** Commit one durable operation per approval and swap with provider idempotency key and request evidence. Verify the approval first. Obtain a fresh executable quote after approval, validate it again immediately before signing and require acceptable net output after slippage, gas and all other costs. Do not reuse admission evidence. A failed check defers or splits the batch only after its outstanding spends are reconciled.
-5. **Execute and verify.** Use a tested treasury broadcaster such as Circle contract execution. Verify approval and swap sponsorship separately. Transfer support alone establishes neither. Match final debits, credits, actual costs and recipient to the committed order. Consume allocations only once after finality. Allocate output and costs pro rata by input units. Round down in base units and distribute remaining units in a deterministic order, such as ascending receipt ID. Require the totals to match exactly.
+5. **Execute and verify.** At launch use a tested managed executor such as Circle contract execution where supported. Verify approval and swap sponsorship separately. Transfer support alone establishes neither. Match final debits, credits, actual costs and recipient to the committed order. Consume allocations only once after finality. Allocate output and costs pro rata by input units. Round down in base units and distribute remaining units in a deterministic order, such as ascending receipt ID. Require the totals to match exactly.
 
 Ten 6 XYZ receipts can form a 60 XYZ order. At $0.05 fixed expense and a 1% fixed-cost ceiling require at least $5 output. Recheck price impact for 60 XYZ and reduce size if needed. The worker may wait out an outage without affecting completed payouts.
 
-For EVM start with 0x. Jupiter for Solana and Panora for Aptos are separate candidates. Both need a validated quote, approval where applicable, compatible execution, sponsorship or native funds, and independent reconciliation. Keep the corresponding non-USDC route closed until the entire flow works.
+Select exchange and execution adapters per chain. Prefer 0x on supported EVM routes. Evaluate Jupiter for Solana and Panora for Aptos. A quote provider may have no execution capability. Verify a live same-network quote, allowances or storage where applicable, authorized treasury account, managed submission, fees and actual output. Managed wallet transfers alone do not establish swap support. If a sale requires application broadcasting, keep that conversion path and the dependent non-target currencies disabled until a managed executor is available or the [future extension](#enabling-a-signing-only-network) is approved. Exact target receipts need no swap. For a later NEAR deployment verify a compatible exchange for NEP-141 independently.
 
 ### Conversion recovery
 
@@ -1280,14 +1353,14 @@ Treat the following plan numbers as planning scenarios. Verify rates, licenses, 
 | Circle Wallets | Count qualifying addresses once per billing month and account, across creation, receiving, sending or signing. Balance polling adds traffic. Provisioning alone misses wallets active again in another month. Include abandoned, operating, subscription and treasury wallets. As a planning example, two fresh wallets per round exhaust 1,000 included addresses at 500 provisioned rounds, before any other activity. Budget progressive charges and sponsorship separately. |
 | 0x | Start with a shared limiter sized to the approved plan, for example five requests per second across endpoints. Measure price requests, firm quotes, quote-to-trade ratio, throttling and executions. Confirm the admission workload is permitted before enabling it. Use fixtures for high-volume tests. |
 
-Ten token calls plus one native call hourly and four catalog calls per day yield 268 daily, 8,040 in 30 days or 8,308 in 31. One extra call each hour gives 9,052 over 31 days. Lookups, successful retries, other consumers and smaller actual batches consume the remaining headroom. A throttled request followed by an HTTP 200 counts as two attempts, one retry, one 429 and one credit. A single wallet request creating two new addresses counts once for API usage and twice for monthly wallet activity.
+In the [sizing example](#reference-price-schedule) eleven token calls plus one native call hourly and four catalog calls per day yield 292 daily, 8,760 in 30 days or 9,052 in 31. One extra call each hour gives 9,796 over 31 days. Each additional hourly batch adds 744 calls in a 31-day month. Size production independently of the development allowance. That extra hourly call leaves 204 credits of the example development allowance in a 31-day month. Reserve capacity for lookups, successful retries, other consumers and smaller actual batches before scheduling optional work. A throttled request followed by an HTTP 200 counts as two attempts, one retry, one 429 and one credit. A single wallet request creating two new addresses counts once for API usage and twice for monthly wallet activity.
 
 Roll up hourly counters daily. Show month-to-date use, remaining allowance, projected consumption at reset, likely exhaustion date and expected excess cost. Forecast fixed batches plus recent other traffic and newly active addresses per day. At 80% review endpoint use. At 90% or earlier projected exhaustion notify operators, defer optional work and budget overages. On repeated 429s back off with jitter, honor provider retry instructions and protect settlement capacity. Reconcile against dashboard totals using actual account periods. An upgrade requires an explicit decision.
 
 ### Expenses and reconciliation
 
 1. Authenticate callbacks using the provider's verified webhook procedure, check environment and account, deduplicate delivery IDs and retain restricted evidence. Treat `transactions.outbound` as a signal for reconciliation. Correlate `refId` to the local operation. Verify wallet and chain. Never authorize a spend or mark a payout final from a callback alone.
-2. Upsert one `transaction_expenses` row per provider account and charged operation, including charged failures, deployments, refunds, top-ups, approvals and swaps. Keep distinct provider IDs for distinct charges on the same submission. Associate payment purpose and round via `payment_submissions` when present. Capture `outboundTransactionId`, `walletId`, `blockchain`, `txHash`, `userOpHash`, native `networkFee`, `networkFeeInUSD`, sponsorship, taxes and timestamps. Convert units exactly. Reconcile missing data with `GET /v1/w3s/transactions/{id}` and independent receipts.
+2. Upsert one `transaction_expenses` row per provider account and charged operation, including charged failures, deployments, refunds, top-ups, approvals and swaps. Keep distinct provider IDs for distinct charges on the same submission. Associate payment purpose and round via `payment_submissions` when present. Capture `outboundTransactionId`, `walletId`, `blockchain`, `txHash`, `userOpHash`, native `networkFee`, `networkFeeInUSD`, sponsorship, taxes and timestamps. For future application broadcasts use a stable network-qualified movement or transaction charge ID, the journal and verified node receipts. Do not wait for Circle to observe an externally broadcast transaction. Convert units exactly. For managed transactions reconcile missing data with `GET /v1/w3s/transactions/{id}` and independent receipts.
 3. A bundled smart account transaction can contain several user operations. Use `eth_getUserOperationReceipt` where supported for `actualGasUsed`, `actualGasCost`, paymaster and success. Never assign the entire bundle cost to each operation. Compare estimates, observed provider fields and invoices. An absent fee remains unknown. Zero requires evidence. Preserve charged failures even if their logical payment eventually succeeds.
 4. Record subscriptions, overages, wallet infrastructure, gas sponsorship, exchange and infrastructure bills in `provider_expenses` with period and invoice line references. Use `wallet_provisioning.provisioned_at` for creation statistics and a separate monthly active set for billing. No per-wallet expense table is needed.
 5. Reconcile a defined set of charges against the corresponding invoice line. Keep the full billed amount for audit. Book only the difference from matched transaction expenses already counted. Replace an estimate with its reconciled value. Resolve missing components first or retain an incomplete report. Never add the full gas invoice to the very same gas charges. Track payments and opening balances separately when estimating the outstanding bill.
@@ -1335,7 +1408,7 @@ Run the `sql` blocks below in order in an empty UTF-8 PostgreSQL 15+ database. T
 | [Network and provider registry](#network-and-provider-registry) | Networks → assets and eligible wallet routes |
 | [Assets and identities](#assets-and-identities) | Exact or grouped proposal targets → eligible assets → lobbies |
 | [Signed commands](#signed-commands) | Receipts → immutable evidence → business records |
-| [ERC-20 evidence](#verification-evidence-and-eligible-routes) | Contract and provider mapping → time-limited verification → permitted shares |
+| [Technical evidence](#verification-evidence-and-eligible-routes) | Asset and provider mapping → time-limited verification → permitted shares |
 | [Market evidence](#market-evidence-and-route-policy) | Listing, price, route policy, two conversion legs and exact eligibility decision |
 | [Rulesets](#templates-and-rulesets) | Admission policy + template + amount → immutable offer |
 | [Wallets](#wallets-and-provisioning) | Wallet → provisioning job when platform-controlled → one address |
@@ -1346,6 +1419,7 @@ Run the `sql` blocks below in order in an empty UTF-8 PostgreSQL 15+ database. T
 | [Evidence](#transfer-evidence-scan-progress-and-deposits) | Asset-specific transfers → deposits and exceptions |
 | [Subscription payments](#subscription-payments) | Dedicated receiving wallet → pending request → paid period |
 | [Settlement](#decisions-exclusive-outcomes-and-payments) | Judge decision or refund → outcome → submissions and payouts |
+| [Broadcast journal](#broadcast-attempts) | Future application execution only. Empty at launch. |
 | [Treasury](#treasury-inventory-and-conversion-orders) | Confirmed maintenance → receipts → allocations → conversion results |
 | [Progress](#reports-progress-and-audit-trail) | Confirmed awards grouped by proposal and asset, signed spending reports and versioned events |
 | [Billing](#usage-and-provider-billing) · [Financial reports](#daily-and-monthly-reporting-views) | Metered attempts, charges, reconciled invoice adjustments and fee valuations |
@@ -1372,13 +1446,15 @@ Compute proposal progress and judge statistics from their views initially. Measu
 
 ### Network and provider registry
 
-Use UUIDs for joins. Expose the immutable `networks.identifier` in messages and APIs. Each testnet has its own identifier, network row, tokens and provider mappings. Keys such as `solana:mainnet`, `aptos:mainnet` and `bitcoin:mainnet` are internal identifiers. Pin the actual chain ID or genesis fingerprint in the adapter settings and check it on every connection. The family is repeated only where composite keys let PostgreSQL check network-specific invariants. The application validates registered chain IDs, canonical addresses, decimals and supported program versions before activation.
+Use UUIDs for joins. Select timing (`time`, `position` or `depth`) and spending (`account` or `utxo`) from the immutable family definition. An account chain uses separate role transfers. A UTXO chain uses outpoints and can batch final outputs, with joint spending available only through a verified capable route. Adapters supply the chain-specific proof. Introduce a new versioned strategy for a chain that cannot use these semantics.
+
+Expose the immutable `networks.identifier` in messages and APIs. Each testnet has its own identifier, network row, tokens and provider mappings. Keys such as `solana:mainnet`, `aptos:mainnet` and `bitcoin:mainnet` are internal identifiers. Pin the actual chain ID or genesis fingerprint in the adapter settings and check it on every connection. The family is repeated only where composite keys let PostgreSQL check network-specific invariants. The application validates registered chain IDs, canonical addresses, decimals and supported program versions before activation.
 
 ```sql
 CREATE DOMAIN signing_id AS text CHECK (VALUE ~ '^(eip191|ed25519|bip322):[^[:space:]]+$');
 CREATE DOMAIN payment_address AS text CHECK (VALUE ~ '^[^[:space:]]+$');
-CREATE DOMAIN asset_amount AS numeric(78,0)
-    CHECK (VALUE >= 0 AND VALUE <> 'NaN'::numeric);
+CREATE DOMAIN asset_amount AS numeric
+    CHECK (VALUE >= 0 AND VALUE < 'Infinity'::numeric AND scale(VALUE) = 0);
 CREATE DOMAIN hash32 AS text
     CHECK (VALUE ~ '^0x[0-9a-f]{64}$');
 CREATE DOMAIN seat_no AS smallint CHECK (VALUE IN (1, 2));
@@ -1388,11 +1464,37 @@ CREATE DOMAIN signed_bytes AS bytea CHECK (octet_length(VALUE) > 0);
 -- Hashes of service messages remain hash32. External identifiers are network-specific.
 CREATE DOMAIN chain_ref AS text CHECK (length(VALUE) <= 256 AND VALUE ~ '^[^[:space:]]+$');
 
+-- Definitions do not activate networks. NEAR and Bitcoin are future adapters.
+CREATE TABLE network_families (
+    family signed_text PRIMARY KEY,
+    window_kind text NOT NULL CHECK (window_kind IN ('time','position','depth')),
+    spend_model text NOT NULL DEFAULT 'account' CHECK (spend_model IN ('account','utxo')),
+    CHECK (spend_model <> 'utxo' OR window_kind = 'depth')
+);
+INSERT INTO network_families VALUES
+    ('evm','time','account'), ('solana','position','account'), ('aptos','time','account'),
+    ('near','time','account'), ('bitcoin','depth','utxo');
+
+CREATE TABLE asset_standards (
+    family text NOT NULL REFERENCES network_families,
+    asset_type signed_text NOT NULL,
+    evidence_kind signed_text NOT NULL,
+    token_accounts boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (family, asset_type),
+    UNIQUE (family, asset_type, evidence_kind)
+);
+INSERT INTO asset_standards VALUES
+    ('evm','native','native_tx',false), ('evm','erc20','erc20_log',false),
+    ('solana','native','sol_transfer',false), ('solana','spl_token','spl_transfer',true),
+    ('aptos','native','apt_transfer',false), ('aptos','aptos_fungible_asset','fa_transfer',false),
+    ('near','native','near_transfer',false), ('near','nep141','nep141_transfer',false),
+    ('bitcoin','native','btc_output',false);
+
 CREATE TABLE networks (
     id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     identifier     text NOT NULL UNIQUE CHECK (identifier ~ '^[a-z0-9_-]+:[^[:space:]]+$'),
     name           text NOT NULL CHECK (btrim(name) <> ''),
-    family         text NOT NULL CHECK (family IN ('evm','solana','aptos','bitcoin','near')),
+    family         text NOT NULL REFERENCES network_families,
     environment    text NOT NULL CHECK (environment IN ('mainnet','testnet')),
     native_symbol  text NOT NULL CHECK (btrim(native_symbol) <> ''),
     enabled        boolean NOT NULL DEFAULT false,
@@ -1407,27 +1509,40 @@ CREATE TABLE assets (
     name           text NOT NULL CHECK (btrim(name) <> ''),
     asset_type     text NOT NULL,
     token_address  payment_address,
-    decimals       smallint NOT NULL CHECK (decimals BETWEEN 0 AND 77),
+    decimals       smallint NOT NULL CHECK (decimals >= 0),
     enabled        boolean NOT NULL DEFAULT false,
-    evidence_kind  text GENERATED ALWAYS AS (CASE
-        WHEN family = 'bitcoin' THEN 'btc_output'
-        WHEN asset_type = 'erc20' THEN 'erc20_log'
-        WHEN asset_type = 'spl_token' THEN 'spl_transfer'
-        WHEN asset_type = 'aptos_fungible_asset' THEN 'fa_transfer'
-        WHEN family = 'solana' THEN 'sol_transfer'
-        WHEN family = 'aptos' THEN 'apt_transfer'
-        ELSE 'native_tx' END) STORED,
+    -- Filled and checked against the standard by the insert trigger.
+    evidence_kind  text NOT NULL,
+    token_accounts boolean NOT NULL,
+    locator text GENERATED ALWAYS AS
+        (CASE WHEN token_address IS NULL THEN 'native' ELSE 'issued:' || token_address END) STORED,
     FOREIGN KEY (network_id, family) REFERENCES networks (id, family),
+    FOREIGN KEY (family, asset_type, evidence_kind)
+        REFERENCES asset_standards (family, asset_type, evidence_kind),
     CHECK ((asset_type = 'native') = (token_address IS NULL)),
-    CHECK ((family = 'evm' AND asset_type IN ('native','erc20'))
-        OR (family = 'solana' AND asset_type IN ('native','spl_token'))
-        OR (family = 'aptos' AND asset_type IN ('native','aptos_fungible_asset'))
-        OR (family = 'bitcoin' AND asset_type = 'native' AND symbol = 'BTC' AND decimals = 8)),
-    UNIQUE NULLS NOT DISTINCT (network_id, token_address),
-    UNIQUE (id, network_id, token_address),
+    CHECK (family <> 'bitcoin' OR asset_type <> 'native' OR (symbol = 'BTC' AND decimals = 8)),
+    UNIQUE (id, network_id, locator),
+    UNIQUE (network_id, locator),
     UNIQUE (id, network_id),
     UNIQUE (id, network_id, evidence_kind)
 );
+
+CREATE FUNCTION bind_standard() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    spec asset_standards%ROWTYPE;
+BEGIN
+    SELECT * INTO STRICT spec FROM asset_standards
+        WHERE family = NEW.family AND asset_type = NEW.asset_type;
+    IF (NEW.evidence_kind IS NOT NULL AND NEW.evidence_kind <> spec.evidence_kind)
+       OR (NEW.token_accounts IS NOT NULL AND NEW.token_accounts <> spec.token_accounts) THEN
+        RAISE EXCEPTION 'asset standard mismatch';
+    END IF;
+    NEW.evidence_kind := spec.evidence_kind;
+    NEW.token_accounts := spec.token_accounts;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER registered_standard BEFORE INSERT ON assets
+    FOR EACH ROW EXECUTE FUNCTION bind_standard();
 
 CREATE TABLE providers (
     id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1436,12 +1551,24 @@ CREATE TABLE providers (
     enabled        boolean NOT NULL DEFAULT false
 );
 
+-- One deployment per database. Only a later release may opt in.
+CREATE TABLE execution_policy (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    allow_application_broadcasts boolean NOT NULL DEFAULT false
+);
+INSERT INTO execution_policy DEFAULT VALUES;
+
 CREATE TABLE provider_networks (
     id                       uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     provider_id              uuid NOT NULL REFERENCES providers,
     network_id               uuid NOT NULL REFERENCES networks,
     provider_identifier      text NOT NULL CHECK (btrim(provider_identifier) <> ''),
     account_type             text NOT NULL CHECK (btrim(account_type) <> ''),
+    execution_mode           text NOT NULL DEFAULT 'managed'
+                             CHECK (execution_mode IN ('managed','application')),
+    supports_tx_signing      boolean NOT NULL DEFAULT false,
+    execution_profile        signed_text,
+    application_verified     boolean NOT NULL DEFAULT false,
     supports_wallet_creation boolean NOT NULL DEFAULT false,
     supports_transfers       boolean NOT NULL DEFAULT false,
     supports_broadcasting    boolean NOT NULL DEFAULT false,
@@ -1453,7 +1580,8 @@ CREATE TABLE provider_networks (
     supports_fee_sponsorship boolean NOT NULL DEFAULT false,
     supports_joint_spend     boolean NOT NULL DEFAULT false,
     enabled                  boolean NOT NULL DEFAULT false,
-    UNIQUE (provider_id, network_id, account_type),
+    CHECK (execution_mode <> 'application' OR execution_profile IS NOT NULL),
+    UNIQUE NULLS NOT DISTINCT (provider_id, network_id, account_type, execution_mode, execution_profile),
     UNIQUE (id, network_id)
 );
 
@@ -1478,18 +1606,23 @@ CREATE INDEX route_priority ON provider_assets (asset_id, priority, id) WHERE en
 
 CREATE VIEW eligible_payment_routes AS
 SELECT pa.id AS provider_asset_id, a.id AS asset_id, n.id AS network_id, n.family,
-       p.id AS provider_id, p.adapter, pn.provider_identifier, pn.account_type,
-       pn.supports_fee_sponsorship, pn.supports_joint_spend,
+       nf.spend_model, p.id AS provider_id, p.adapter, pn.provider_identifier, pn.account_type,
+       pn.execution_mode, pn.execution_profile, pn.supports_fee_sponsorship, pn.supports_joint_spend,
        pa.provider_token_id, pa.priority
 FROM provider_assets pa
 JOIN provider_networks pn ON pn.id = pa.provider_network_id
 JOIN providers p ON p.id = pn.provider_id
 JOIN assets a ON a.id = pa.asset_id
 JOIN networks n ON n.id = a.network_id
+JOIN network_families nf ON nf.family = n.family
 WHERE n.enabled AND a.enabled AND p.enabled AND pn.enabled AND pa.enabled
-  AND pn.supports_wallet_creation AND pn.supports_transfers
-  AND pn.supports_broadcasting AND pn.supports_monitoring
-  AND pn.supports_balance_queries
+  AND pn.supports_wallet_creation
+  AND ((pn.execution_mode = 'managed' AND pn.supports_transfers
+        AND pn.supports_broadcasting AND pn.supports_monitoring AND pn.supports_balance_queries)
+       OR (pn.execution_mode = 'application'
+           AND EXISTS (SELECT 1 FROM execution_policy WHERE allow_application_broadcasts)
+           AND pn.supports_tx_signing
+           AND pn.execution_profile IS NOT NULL AND pn.application_verified))
   AND pa.supports_deposits AND pa.supports_withdrawals;
 
 -- A configuration change cannot silently remap a previously provisioned wallet.
@@ -1504,12 +1637,12 @@ END $$;
 CREATE TRIGGER fixed_network BEFORE UPDATE ON networks
     FOR EACH ROW EXECUTE FUNCTION guard_registry_identity('enabled');
 CREATE TRIGGER fixed_asset BEFORE UPDATE ON assets
-    FOR EACH ROW EXECUTE FUNCTION guard_registry_identity('enabled','evidence_kind');
+    FOR EACH ROW EXECUTE FUNCTION guard_registry_identity('enabled','locator');
 CREATE TRIGGER fixed_provider BEFORE UPDATE ON providers
     FOR EACH ROW EXECUTE FUNCTION guard_registry_identity('enabled');
 CREATE TRIGGER fixed_provider_network BEFORE UPDATE ON provider_networks
     FOR EACH ROW EXECUTE FUNCTION guard_registry_identity(
-        'enabled','supports_wallet_creation','supports_transfers','supports_broadcasting',
+        'enabled','supports_tx_signing','application_verified','supports_wallet_creation','supports_transfers','supports_broadcasting',
         'supports_monitoring','supports_balance_queries','supports_acceleration',
         'supports_cancellation','supports_typed_signing',
         'supports_fee_sponsorship','supports_joint_spend');
@@ -1518,18 +1651,24 @@ CREATE TRIGGER fixed_provider_asset BEFORE UPDATE ON provider_assets
         'enabled','priority','supports_deposits','supports_withdrawals');
 ```
 
-A provider row names one operational account namespace. Map it to credentials in the isolated signing service. Different accounts can use the same adapter. Preserve registry rows for audit. Changes to capabilities, priority and admission flags affect route selection only. Use a new mapping for a different external token or account identity. PostgreSQL computes `evidence_kind` after the before-update trigger, so the trigger ignores that generated column.
+A provider row names one operational account namespace. Map it to credentials in the isolated signing service. Different accounts can use the same adapter. Preserve registry rows for audit. Changes to capabilities, priority and admission flags affect route selection only. Use a new mapping for a different external token or account identity. `locator` is a generated key for native and issued assets. A registry insert resolves the required evidence kind and token-account convention from the standard. Retain immutable definitions. A new standard requires an installed adapter and conformance tests before activation.
+
+**Launch policy.** Only the deployment operator can change `execution_policy`. Keep the singleton at its default in both environments. A missing row or a false value excludes all `application` routes from `eligible_payment_routes`, even with a verified profile. The managed branch still requires provider transfers, broadcasting, monitoring and balances. Derive those flags from verified provider capabilities. Reject any mismatch with the network's provider code and account type before enabling a mapping.
+
+This gate applies to new work, including wallet provisioning, proposal targets, subscriptions, offer selection and opening collection. Apply it to operating and treasury dispatch for new operations too. When disabling a route, retain the pinned execution profile for existing obligations, including refunds, recovery and reconciliation. A change in admission policy cannot reroute or cancel a committed transfer.
+
+`execution_profile` identifies a versioned configuration for the chain builder, broadcaster, balance reader, transaction lookup, continuous scanner, fee source and finality checks. Set `application_verified` only after testing the entire profile, including uncertain results. For the Circle adapter require application mode on NEAR and Other EVM, and require EOA on generic EVM. Do not set provider capability flags for work done by the application. The asset-level deposit and withdrawal flags attest to the composite route. Revoke the profile on a capability failure and create a new mapping for a changed identity. The old profile remains addressable by the pinned mapping.
 
 ### Assets and identities
 
-A signing identity names a verifier and key. A payment address belongs to one network. Verify the signature format and length for the selected scheme. Use integer strings and exact arithmetic, rejecting fractional values before binding SQL parameters because PostgreSQL [numeric types](https://www.postgresql.org/docs/15/datatype-numeric.html) can round on conversion.
+A signing identity names a verifier and key. A payment address belongs to one network. Verify the signature format and length for the selected scheme. Use integer strings and exact arithmetic. Validate input length and chain-specific ranges before parsing. The [numeric domain](https://www.postgresql.org/docs/15/datatype-numeric.html) rejects fractional and nonfinite values without first rounding to a fixed scale.
 
 ```sql
 CREATE TABLE asset_groups (
     id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     name           text NOT NULL UNIQUE,
     environment    text NOT NULL CHECK (environment IN ('mainnet','testnet')),
-    decimals       smallint NOT NULL CHECK (decimals BETWEEN 0 AND 77)
+    decimals       smallint NOT NULL CHECK (decimals >= 0)
 );
 
 CREATE TABLE asset_group_members (
@@ -1659,13 +1798,15 @@ CREATE TABLE proposal_revisions (
 
 ### Verification evidence and eligible routes
 
-Track discovery by network and canonical contract, including requests that fail before an asset UUID exists. The service verifies candidate metadata and links the admitted registry entry in one transaction. Native assets can be seeded directly. `asset_admissions.eligible` controls new business for each exact asset. Update it and the corresponding discovery state atomically on approval, suspension or reinstatement. The registry enable flags and provider capabilities still apply. `asset_admissions.policy = 'manual'` requires explicit operator review of the asset. Both policy values require the same market evidence at launch.
+Track discovery by network and canonical currency locator, including requests that fail before an asset UUID exists. The service verifies candidate metadata and links the admitted registry entry in one transaction. Native assets can be seeded directly. `asset_admissions.eligible` controls new business for each exact asset. Update it and the corresponding discovery state atomically on approval, suspension or reinstatement. The registry enable flags and provider capabilities still apply. `asset_admissions.policy = 'manual'` requires explicit operator review of the asset. Both policy values require the same market evidence at launch.
 
 ```sql
 CREATE TABLE asset_discoveries (
     id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     network_id     uuid NOT NULL REFERENCES networks,
-    token_address  payment_address NOT NULL,
+    token_address  payment_address,
+    locator text GENERATED ALWAYS AS
+        (CASE WHEN token_address IS NULL THEN 'native' ELSE 'issued:' || token_address END) STORED,
     requester      signing_id NOT NULL,
     authorization_id uuid NOT NULL UNIQUE,
     action         text GENERATED ALWAYS AS ('discover_asset'::text) STORED,
@@ -1675,19 +1816,20 @@ CREATE TABLE asset_discoveries (
                    CHECK (state IN ('discovered','validating','review_required','rejected','eligible','suspended')),
     asset_id       uuid,
     review_notes   text,
-    UNIQUE (network_id, token_address),
-    FOREIGN KEY (asset_id, network_id, token_address)
-        REFERENCES assets (id, network_id, token_address),
+    UNIQUE (network_id, locator),
+    FOREIGN KEY (asset_id, network_id, locator)
+        REFERENCES assets (id, network_id, locator),
     CHECK (state NOT IN ('eligible','suspended') OR asset_id IS NOT NULL)
 );
 CREATE TRIGGER fixed_discovery BEFORE UPDATE ON asset_discoveries
-    FOR EACH ROW EXECUTE FUNCTION guard_registry_identity('action','state','review_notes','asset_id');
+    FOR EACH ROW EXECUTE FUNCTION guard_registry_identity('action','locator','state','review_notes','asset_id');
 
 CREATE TABLE asset_admissions (
     asset_id       uuid PRIMARY KEY REFERENCES assets,
     policy         text NOT NULL CHECK (policy IN ('market','manual')),
     policy_version integer NOT NULL DEFAULT 1 CHECK (policy_version > 0),
     minimum_units  asset_amount NOT NULL CHECK (minimum_units > 0),
+    maximum_units  asset_amount NOT NULL CHECK (maximum_units >= minimum_units),
     fee_recipient  payment_address NOT NULL,
     reviewed_at    timestamptz NOT NULL DEFAULT clock_timestamp(),
     eligible       boolean NOT NULL DEFAULT false
@@ -1700,8 +1842,8 @@ CREATE TABLE asset_verifications (
     provider_asset_id      uuid NOT NULL,
     policy_version         integer NOT NULL CHECK (policy_version > 0),
     block_number           asset_amount NOT NULL,
-    block_hash             hash32 NOT NULL,
-    contract_code_hash     hash32 NOT NULL,
+    block_hash             chain_ref NOT NULL,
+    contract_code_hash     hash32,
     implementation_hash    hash32,
     tier                   text NOT NULL CHECK (tier IN ('established','reviewed','unfamiliar')),
     status                 text NOT NULL DEFAULT 'pending'
@@ -1735,9 +1877,11 @@ CREATE FUNCTION start_verification() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF NEW.status <> 'pending' OR NOT EXISTS (
         SELECT 1 FROM assets a JOIN asset_admissions adm ON adm.asset_id = a.id
-        WHERE a.id = NEW.asset_id AND a.asset_type = 'erc20'
+        WHERE a.id = NEW.asset_id
+          AND (a.asset_type <> 'erc20' OR (NEW.contract_code_hash IS NOT NULL
+               AND NEW.block_hash ~ '^0x[0-9a-f]{64}$'))
           AND adm.policy_version = NEW.policy_version
-    ) THEN RAISE EXCEPTION 'start a pending ERC-20 verification under current policy'; END IF;
+    ) THEN RAISE EXCEPTION 'start a pending asset verification under current policy'; END IF;
     RETURN NEW;
 END $$;
 CREATE TRIGGER pending_verification BEFORE INSERT ON asset_verifications
@@ -1760,7 +1904,7 @@ BEGIN
         OR NOT isfinite(NEW.expires_at) OR EXISTS (
            SELECT 1 FROM unnest(NEW.eligible_denominations) AS d(amount)
            WHERE amount % 50 <> 0 OR amount::text !~ '^[125]0*$'
-              OR length((amount * 2)::text) > 78
+              OR amount * 2 > (SELECT maximum_units FROM asset_admissions WHERE asset_id = NEW.asset_id)
        )) THEN RAISE EXCEPTION 'invalid technical approval'; END IF;
     RETURN NEW;
 END $$;
@@ -1775,22 +1919,19 @@ CREATE TRIGGER retain_verification BEFORE DELETE ON asset_verifications
 CREATE VIEW verified_payment_routes AS
 SELECT e.*, v.id AS verification_id, v.eligible_denominations
 FROM eligible_payment_routes e
-JOIN assets a ON a.id = e.asset_id
-JOIN asset_admissions adm ON adm.asset_id = a.id AND adm.eligible
-LEFT JOIN LATERAL (
+JOIN asset_admissions adm ON adm.asset_id = e.asset_id AND adm.eligible
+JOIN LATERAL (
     SELECT x.* FROM asset_verifications x
     WHERE x.provider_asset_id = e.provider_asset_id AND x.status <> 'pending'
-      AND a.asset_type = 'erc20'
     ORDER BY x.run_number DESC LIMIT 1
 ) v ON true
-WHERE a.asset_type <> 'erc20'
-   OR (v.status = 'passed' AND v.policy_version = adm.policy_version
+WHERE (v.status = 'passed' AND v.policy_version = adm.policy_version
        AND v.verified_at <= statement_timestamp() AND v.expires_at > statement_timestamp());
 ```
 
 A pass here attests to the technical checks for a mapping and its tested shares. Store the pinned fork, engine, implementation and proxy observations, provider test references, balance and log comparisons, both award paths, refunds, delayed execution and per-amount reason codes in `results`. A pass without `approved_by` is automatic and restricted to a reviewed implementation. A human approval identifies the operator, policy and reviewed hashes. It does not waive economic evidence.
 
-Only verification workers publish results. Serialize creation and completion on the admission row. Reserve one pending run per mapping, then release locks during probes. On completion compare the policy, snapshot and observed implementation under the same lock. On invalidation fail any obsolete pending run and disable the affected route. Advance the policy version for material changes. Reject stale completions. Record an outage before a snapshot exists on the discovery or monitoring record. For non-ERC-20 assets the technical ID is null and the adapter must supply equivalent route-specific checks.
+Only verification workers publish results. Serialize creation and completion on the admission row. Reserve one pending run per mapping, then release locks during probes. On completion compare the policy, snapshot and observed implementation under the same lock. On invalidation fail any obsolete pending run and disable the affected route. Advance the policy version for material changes. Reject stale completions. Record an outage before a snapshot exists on the discovery or monitoring record. Every asset requires a current technical ID. Store the snapshot height, slot or ledger version in `block_number` and the canonical chain reference in `block_hash`. Require a code hash for ERC-20. Record equivalent program or issuer evidence for other standards. Native currency needs no fictitious contract.
 
 `verified_payment_routes` reads the newest completed run **before** filtering. A pending refresh can coexist with a current pass. A later failure, review, expiry or policy change never falls back to a prior success. This view suffices for checking technical capabilities. Use `admissible_routes` below for round entry.
 
@@ -1844,23 +1985,65 @@ CREATE TABLE pricing_queue (
 );
 CREATE INDEX pending_prices ON pricing_queue (next_attempt_at, queued_at, asset_id);
 
+-- One deployment per database. A missing policy yields no eligible assets.
+CREATE TABLE listing_policy (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    allow_unlisted_assets boolean NOT NULL DEFAULT false
+);
+INSERT INTO listing_policy DEFAULT VALUES;
+
+CREATE TABLE alternative_price_sources (
+    asset_id uuid NOT NULL REFERENCES assets,
+    mapping_version integer NOT NULL CHECK (mapping_version > 0),
+    source signed_text NOT NULL,
+    evidence_ref signed_text NOT NULL,
+    approved_until timestamptz NOT NULL CHECK (isfinite(approved_until)),
+    PRIMARY KEY (asset_id, mapping_version)
+);
+
+CREATE VIEW allowed_listings AS
+SELECT c.asset_id, c.mapping_version,
+       CASE WHEN c.listing_status = 'unlisted' THEN alt.source END AS required_source,
+       CASE WHEN c.listing_status = 'unlisted' THEN least(alt.approved_until, c.expires_at)
+            ELSE c.expires_at END AS valid_until
+FROM coingecko_assets c CROSS JOIN listing_policy l
+LEFT JOIN alternative_price_sources alt
+  ON alt.asset_id = c.asset_id AND alt.mapping_version = c.mapping_version
+WHERE c.checked_at <= statement_timestamp() AND c.expires_at > statement_timestamp()
+  AND (c.listing_status = 'listed'
+    OR (l.allow_unlisted_assets AND c.listing_status = 'unlisted'
+        AND alt.approved_until > statement_timestamp()));
+
+CREATE FUNCTION require_allowed_target() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM allowed_listings l
+                   JOIN eligible_payment_routes e ON e.asset_id = l.asset_id
+                   WHERE l.asset_id = NEW.asset_id) THEN
+        RAISE EXCEPTION 'currency is unavailable for new targets';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER listed_target BEFORE INSERT ON proposal_targets
+    FOR EACH ROW EXECUTE FUNCTION require_allowed_target();
+
 CREATE VIEW current_prices AS
-SELECT p.*, least(p.expires_at, c.expires_at) AS valid_until
-FROM coingecko_assets c
+SELECT p.*, least(p.expires_at, c.valid_until) AS valid_until
+FROM allowed_listings c
 JOIN LATERAL (
     SELECT x.* FROM asset_prices x
     WHERE x.asset_id = c.asset_id AND x.mapping_version = c.mapping_version
+      AND (c.required_source IS NULL OR x.source = c.required_source)
       AND x.fetched_at < x.expires_at
     ORDER BY x.observed_at DESC, x.id DESC LIMIT 1
 ) p ON true
-WHERE c.listing_status = 'listed' AND c.checked_at <= statement_timestamp()
-  AND p.fetched_at <= statement_timestamp()
-  AND least(p.expires_at, c.expires_at) > statement_timestamp();
+WHERE p.fetched_at <= statement_timestamp()
+  AND least(p.expires_at, c.valid_until) > statement_timestamp();
 
 CREATE TABLE treasury_policies (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     network_id uuid NOT NULL REFERENCES networks,
     reference_asset_id uuid NOT NULL REFERENCES assets,
+    valuation_mode text NOT NULL DEFAULT 'local' CHECK (valuation_mode IN ('local','benchmark')),
     target_asset_id uuid NOT NULL,
     enabled boolean NOT NULL DEFAULT false,
     FOREIGN KEY (target_asset_id, network_id) REFERENCES assets (id, network_id),
@@ -1919,7 +2102,7 @@ CREATE TABLE denomination_eligibility (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     route_policy_id uuid NOT NULL REFERENCES route_policies,
     share_units asset_amount NOT NULL CHECK (share_units >= 50 AND share_units % 50 = 0
-        AND share_units::text ~ '^[125]0*$' AND length((share_units * 2)::text) <= 78),
+        AND share_units::text ~ '^[125]0*$'),
     verification_id uuid REFERENCES asset_verifications,
     input_price_id bigint REFERENCES asset_prices,
     reference_price_id bigint REFERENCES asset_prices,
@@ -1938,7 +2121,7 @@ CREATE TABLE denomination_eligibility (
     evaluated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     expires_at timestamptz NOT NULL CHECK (isfinite(expires_at) AND expires_at > evaluated_at),
     CHECK (decision <> 'pass' OR (
-        input_price_id IS NOT NULL AND reference_price_id IS NOT NULL AND target_price_id IS NOT NULL
+        verification_id IS NOT NULL AND input_price_id IS NOT NULL AND reference_price_id IS NOT NULL AND target_price_id IS NOT NULL
         AND share_min_units IS NOT NULL AND share_min_units > 0
         AND fee_min_units IS NOT NULL AND fee_min_units > 0
         AND conversion_cost_units IS NOT NULL AND operating_cost_units IS NOT NULL
@@ -1967,9 +2150,9 @@ $$;
 
 CREATE VIEW priced_routes AS
 SELECT v.*, rp.id AS route_policy_id, rp.funding_mode, rp.settlement_method,
-       rp.floor_usdc, rp.recoverability_bps, tp.reference_asset_id, tp.target_asset_id,
+       rp.floor_usdc, rp.recoverability_bps, tp.reference_asset_id, tp.target_asset_id, tp.valuation_mode,
        a.decimals AS input_decimals, u.decimals AS reference_decimals,
-       b.decimals AS target_decimals, adm.minimum_units, adm.fee_recipient,
+       b.decimals AS target_decimals, adm.minimum_units, adm.maximum_units, adm.fee_recipient,
        pa.id AS input_price_id, pu.id AS reference_price_id, pb.id AS target_price_id,
        pa.price_usd AS input_usd, pu.price_usd AS reference_usd, pb.price_usd AS target_usd,
        greatest(pa.fetched_at, pu.fetched_at, pb.fetched_at) AS prices_from,
@@ -1981,16 +2164,20 @@ JOIN route_policies rp ON rp.provider_asset_id = v.provider_asset_id AND rp.enab
 JOIN treasury_policies tp ON tp.id = rp.treasury_policy_id AND tp.enabled
 JOIN assets a ON a.id = v.asset_id
 JOIN assets u ON u.id = tp.reference_asset_id AND u.enabled
+JOIN networks local_net ON local_net.id = v.network_id
+JOIN networks ref_net ON ref_net.id = u.network_id AND ref_net.environment = local_net.environment
 JOIN assets b ON b.id = tp.target_asset_id AND b.enabled
 JOIN current_prices pa ON pa.asset_id = a.id
 JOIN current_prices pu ON pu.asset_id = u.id
 JOIN current_prices pb ON pb.asset_id = b.id
-LEFT JOIN asset_verifications av ON av.id = v.verification_id
+JOIN asset_verifications av ON av.id = v.verification_id
 WHERE (rp.funding_mode = 'direct' OR v.supports_fee_sponsorship)
-  AND (rp.settlement_method = 'consolidate' OR (v.family = 'bitcoin' AND v.supports_joint_spend))
-  AND ((v.family <> 'bitcoin' AND u.network_id = v.network_id
+  AND (rp.settlement_method = 'consolidate' OR (v.spend_model = 'utxo' AND v.supports_joint_spend))
+  AND (v.execution_mode = 'managed' OR rp.funding_mode = 'direct')
+  AND ((tp.valuation_mode = 'local' AND u.network_id = v.network_id
         AND (b.id = u.id OR (rp.funding_mode = 'direct' AND b.asset_type = 'native')))
-       OR (v.family = 'bitcoin' AND rp.funding_mode = 'direct' AND b.id = a.id));
+       OR (tp.valuation_mode = 'benchmark' AND rp.funding_mode = 'direct'
+           AND b.network_id = v.network_id));
 
 CREATE FUNCTION check_assessment() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
@@ -2006,8 +2193,8 @@ BEGIN
     uscale := power(10::numeric, r.reference_decimals);
     tscale := power(10::numeric, r.target_decimals);
     IF (NEW.verification_id IS NOT DISTINCT FROM r.verification_id
-        AND (r.verification_id IS NULL OR NEW.share_units = ANY(r.eligible_denominations))
-        AND NEW.share_units >= r.minimum_units
+        AND NEW.share_units = ANY(r.eligible_denominations)
+        AND NEW.share_units >= r.minimum_units AND NEW.share_units * 2 <= r.maximum_units
         AND NEW.input_price_id = r.input_price_id AND NEW.reference_price_id = r.reference_price_id
         AND NEW.target_price_id = r.target_price_id
         AND NEW.evaluated_at BETWEEN r.prices_from AND clock_timestamp()
@@ -2018,8 +2205,9 @@ BEGIN
             NEW.share_units * r.input_usd * uscale * r.recoverability_bps
         AND NEW.fee_min_units * 10000 * base * r.target_usd >=
             fee * r.input_usd * tscale * r.recoverability_bps
-        AND (CASE WHEN r.family = 'bitcoin' THEN
-                NEW.share_quote_id IS NULL AND nullif(NEW.evidence->>'btc_market_ref','') IS NOT NULL
+        AND (CASE WHEN r.valuation_mode = 'benchmark' THEN
+                NEW.share_quote_id IS NULL AND nullif(NEW.evidence->>'market_ref','') IS NOT NULL
+                AND (NEW.evidence->>'market_expires_at')::timestamptz >= NEW.expires_at
              ELSE valid_leg(NEW.share_quote_id, r.asset_id, r.reference_asset_id, NEW.share_units,
                             NEW.share_min_units, false, NEW.evaluated_at, NEW.expires_at) END)
         AND valid_leg(NEW.fee_quote_id, r.asset_id, r.target_asset_id, fee, NEW.fee_min_units,
@@ -2038,6 +2226,7 @@ JOIN denomination_eligibility d ON d.route_policy_id = r.route_policy_id
 WHERE d.decision = 'pass' AND d.verification_id IS NOT DISTINCT FROM r.verification_id
   AND d.input_price_id = r.input_price_id AND d.reference_price_id = r.reference_price_id
   AND d.target_price_id = r.target_price_id AND d.share_units >= r.minimum_units
+  AND d.share_units * 2 <= r.maximum_units
   AND d.evaluated_at <= statement_timestamp()
   AND least(d.expires_at, r.valid_until) > statement_timestamp()
   AND NOT EXISTS (SELECT 1 FROM denomination_eligibility newer
@@ -2047,7 +2236,9 @@ WHERE d.decision = 'pass' AND d.verification_id IS NOT DISTINCT FROM r.verificat
 
 The last completed assessment wins for each policy and share, including a rejection or deferral. Publish under the admission lock after comparing versions and rechecking the work generation. An older worker cannot publish late. A new price invalidates the decision even if a quote can be reused. Query by exact share and asset, then check budget and current execution evidence. Validate timestamps **again** after any lock waits. Pin the selected route policy and do not switch its funding mode to recover an expired assessment. Historical lookups bypass these current views.
 
-The operator verifies `reference_asset_id` as the exact USDC deployment and allows a separate valuation-only benchmark for Bitcoin. Only an approved BTC market observation can populate `btc_market_ref` and its conservative USDC-equivalent minimum. Check its source, trade size and expiry outside SQL. It never authorizes an exchange of contributor funds. Lock policy changes and dependencies in the same order as admissions. Set `enabled` only after deployment checks. Invalidate an affected policy rather than editing its economic terms.
+Verify `reference_asset_id` against the issuer's USDC deployment. In benchmark mode the worker must validate the market source, chain, exact asset and trade size, conservative proceeds, observation time and validity before recording `market_ref` and `market_expires_at`. This evidence values a share without moving it. The fee leg remains local. Lock policy changes and dependencies in the same order as admissions. Set `enabled` only after deployment checks. Invalidate an affected policy and issue a new version for changed terms.
+
+Only the deployment operator can change `listing_policy` and approve new alternative source versions. Keep `allow_unlisted_assets = false` at launch. Only the catalog worker writes the verified mapping and only the pricing worker can publish observations from the selected source. Check `allowed_listings` for each new target or payment offer, even if no price is needed. Use `current_prices` wherever monetary valuation is required. Neither view is consulted when fulfilling an existing obligation.
 
 ### Templates and rulesets
 
@@ -2078,8 +2269,7 @@ CREATE TABLE rulesets (
     asset_id            uuid NOT NULL REFERENCES asset_admissions,
     share_units         asset_amount NOT NULL CHECK
                         (share_units >= 50 AND share_units % 50 = 0
-                         AND share_units::text ~ '^[125]0*$'
-                         AND length((share_units * 2)::text) <= 78),
+                         AND share_units::text ~ '^[125]0*$'),
     fee_recipient       payment_address NOT NULL,
     UNIQUE (ruleset_template_id, asset_id, share_units),
     UNIQUE (id, asset_id)
@@ -2237,7 +2427,7 @@ CREATE UNIQUE INDEX unique_collection_account ON wallet_addresses (network_id, t
 
 CREATE FUNCTION check_wallet_address() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
-    spl boolean;
+    needs_accounts boolean;
 BEGIN
     IF TG_OP = 'UPDATE' AND
         (OLD.address IS NOT NULL OR NEW.address IS NULL OR
@@ -2247,12 +2437,12 @@ BEGIN
           NEW.operation_id, NEW.created_at)) THEN
         RAISE EXCEPTION 'wallet address already resolved or identity changed';
     END IF;
-    SELECT a.asset_type = 'spl_token' INTO spl
+    SELECT a.token_accounts INTO needs_accounts
       FROM assets a LEFT JOIN wallet_provisioning p ON p.wallet_id = NEW.wallet_id
       WHERE a.id = NEW.asset_id AND
             (NEW.custody = 'external' OR p.wallet_id IS NOT NULL);
     IF NOT FOUND OR
-       (NEW.address IS NOT NULL AND spl <> (NEW.token_account IS NOT NULL)) THEN
+       (NEW.address IS NOT NULL AND needs_accounts <> (NEW.token_account IS NOT NULL)) THEN
         RAISE EXCEPTION 'invalid provisioning or token account';
     END IF;
     RETURN NEW;
@@ -2378,6 +2568,7 @@ SELECT j.id AS judge_id, j.signer, j.mode, adm.asset_id,
        CASE WHEN j.mode = 'hosted' THEN adm.fee_recipient ELSE d.address END AS payout_address,
        d.token_account, p.authorization_id AS payout_authorization_id
 FROM asset_admissions adm
+JOIN allowed_listings al ON al.asset_id = adm.asset_id
 JOIN judges j ON j.available AND NOT j.suspended
 LEFT JOIN judge_payout_wallets p ON p.judge_id = j.id AND p.asset_id = adm.asset_id
 LEFT JOIN wallets w ON w.id = p.wallet_id AND w.retired_at IS NULL
@@ -2702,8 +2893,8 @@ JOIN wallet_provisioning w ON w.wallet_id = rw.wallet_id AND w.state = 'succeede
 JOIN networks n ON n.id = w.network_id
 JOIN assets a ON a.id = w.asset_id
 WHERE d.address IS NOT NULL
-  AND ((a.asset_type = 'spl_token') = (d.token_account IS NOT NULL))
-  AND ((a.asset_type = 'spl_token') = (i.award_token_account IS NOT NULL));
+  AND (a.token_accounts = (d.token_account IS NOT NULL))
+  AND (a.token_accounts = (i.award_token_account IS NOT NULL));
 
 CREATE TABLE round_terms (
     round_id       uuid PRIMARY KEY REFERENCES rounds,
@@ -2837,14 +3028,29 @@ CREATE TABLE finalized_transfers (
     FOREIGN KEY (asset_id, network_id, evidence_kind)
         REFERENCES assets (id, network_id, evidence_kind),
     UNIQUE (network_id, tx_id, evidence_kind, event_index),
-    CHECK (evidence_kind IN ('sol_transfer','spl_transfer') OR block_time IS NOT NULL),
-    CHECK ((evidence_kind = 'spl_transfer') = (source_token_account IS NOT NULL)),
-    CHECK ((evidence_kind = 'spl_transfer') = (destination_token_account IS NOT NULL)),
     CHECK (evidence_kind <> 'native_tx' OR event_index = 0),
-    CHECK (evidence_kind <> 'btc_output' OR sender IS NULL),
-    CHECK ((evidence_kind = 'btc_output') = (confirmations IS NOT NULL)),
     CHECK (confirmations > 0)
 );
+
+CREATE FUNCTION check_transfer_shape() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    kind text;
+    model text;
+    needs_accounts boolean;
+BEGIN
+    SELECT f.window_kind, f.spend_model, a.token_accounts INTO STRICT kind, model, needs_accounts
+    FROM assets a JOIN network_families f USING (family) WHERE a.id = NEW.asset_id;
+    IF (kind = 'time' AND NEW.block_time IS NULL)
+        OR (model = 'utxo' AND NEW.sender IS NOT NULL)
+        OR ((kind = 'depth') <> (NEW.confirmations IS NOT NULL))
+        OR (needs_accounts <> (NEW.source_token_account IS NOT NULL))
+        OR (needs_accounts <> (NEW.destination_token_account IS NOT NULL)) THEN
+        RAISE EXCEPTION 'transfer does not match registered evidence rules';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER valid_transfer_shape BEFORE INSERT ON finalized_transfers
+    FOR EACH ROW EXECUTE FUNCTION check_transfer_shape();
 
 CREATE TABLE scan_checkpoints (
     wallet_id       uuid PRIMARY KEY REFERENCES wallet_provisioning,
@@ -2890,11 +3096,10 @@ BEGIN
           AND f.origin = 'external'
           AND f.amount_units = s.share_units
           AND f.destination_token_account IS NOT DISTINCT FROM i.deposit_token_account
-          AND ((f.evidence_kind = 'btc_output' AND f.confirmations >= t.confirmations
-                AND f.chain_position >= t.first_position AND f.chain_position < t.end_position)
-            OR (f.evidence_kind IN ('sol_transfer','spl_transfer')
-                AND f.chain_position >= t.first_position AND f.chain_position < t.end_position)
-            OR (f.evidence_kind IN ('native_tx','erc20_log','apt_transfer','fa_transfer')
+          AND ((t.first_position IS NOT NULL AND f.chain_position >= t.first_position
+                AND f.chain_position < t.end_position
+                AND (t.confirmations IS NULL OR f.confirmations >= t.confirmations))
+            OR (t.fund_by IS NOT NULL
                 AND f.block_time >= r.collect_from AND f.block_time < t.fund_by))
     ) THEN
         RAISE EXCEPTION 'ineligible deposit for round %', NEW.round_id;
@@ -2908,19 +3113,19 @@ CREATE TRIGGER valid_deposit BEFORE INSERT ON deposits
 
 ### Subscription payments
 
-The initial provisioning command binds the subscription wallet to the requesting judge. The fresh signed price acceptance creates the request. One `judge_subscriptions` row records the payment request and the resulting prepaid period. At launch the service reads one subscription price from application configuration. The initial subscription path accepts EVM payments only. The subscription price is distinct from the contribution floor and has no maintenance-fee swap test. For example, `BaseUSDC` denotes the registry UUID for six-decimal USDC on Base.
+The initial provisioning command binds the subscription wallet to the requesting judge. The fresh signed price acceptance creates the request. One `judge_subscriptions` row records the payment request and the resulting prepaid period. Configure subscription offers by exact asset ID. A judge chooses an available offer and signs that asset, amount and term. Apply the same network, listing and transfer rules across families. The subscription price is distinct from the contribution floor and has no maintenance-fee swap test. For example, `BaseUSDC` denotes the registry UUID for six-decimal USDC on Base.
 
 ```go
-var JudgeSubscription = SubscriptionOffer{
+var ExampleSubscription = SubscriptionOffer{
     AssetID:       BaseUSDC,
     AmountUnits:   5_000_000,
     DurationHours: 720,
 }
 ```
 
-The service checks the exact asset, network, currently verified payment route, compatibility with the exact subscription amount, positive base-unit price and fixed 720-hour term before issuing a request. Reject missing or invalid configuration and conflicting client values. Only the service may insert requests. It copies `asset_id` and `amount_units` from configuration. A price change applies to new requests only. The scanner always compares the transfer with the amount and asset stored on the request.
+The service checks the exact asset, network, current listing, verified payment route, compatibility with the exact subscription amount, positive base-unit price and fixed 720-hour term before issuing a request. Reject missing or invalid configuration and conflicting client values. Only the service may insert requests. It copies `asset_id` and `amount_units` from configuration. A price change applies to new requests only. The scanner always compares the transfer with the amount and asset stored on the request.
 
-PostgreSQL enforces the wallet association, verified address, payment window, matching finalized transfer and 720-hour period. Subscription collection uses a timestamp-based EVM route. Extend the window rules before accepting position-based assets for subscriptions. Round support remains independent.
+PostgreSQL enforces the wallet association, verified address, payment window, matching finalized transfer and 720-hour period. Use the registered family window. Time-based requests accept payments in `[created_at, payment_by)`. For a position-based request reserve a future `[first_position, end_position)` and the required confirmation depth if applicable. Here `payment_by` is only a polling estimate. Return the actual bounds and finality requirements before asking for payment. A subscription offer is an independent configuration choice on a supported asset.
 
 ```sql
 CREATE TABLE judge_subscriptions (
@@ -2942,6 +3147,9 @@ CREATE TABLE judge_subscriptions (
     transfer_id    bigint UNIQUE REFERENCES finalized_transfers,
     created_at     timestamptz NOT NULL DEFAULT clock_timestamp(),
     payment_by     timestamptz NOT NULL,
+    first_position bigint,
+    end_position   bigint,
+    confirmations  integer CHECK (confirmations > 0),
     paid_at        timestamptz,
     starts_at      timestamptz,
     expires_at     timestamptz,
@@ -2949,6 +3157,9 @@ CREATE TABLE judge_subscriptions (
         REFERENCES judge_subscription_wallets (judge_id, asset_id, wallet_id),
     FOREIGN KEY (wallet_id, wallet_address_id) REFERENCES wallet_addresses (wallet_id, id),
     CHECK (payment_by > created_at),
+    CHECK ((first_position IS NULL AND end_position IS NULL AND confirmations IS NULL)
+        OR (first_position IS NOT NULL AND end_position IS NOT NULL
+            AND first_position >= 0 AND end_position > first_position)),
     CHECK ((status = 'paid' AND transfer_id IS NOT NULL AND paid_at IS NOT NULL
             AND starts_at IS NOT NULL AND expires_at IS NOT NULL
             AND starts_at >= paid_at AND expires_at = starts_at + interval '720 hours')
@@ -2973,24 +3184,33 @@ BEGIN
             SELECT 1 FROM wallets w
             JOIN wallet_provisioning p ON p.wallet_id = w.id
             JOIN verified_payment_routes e ON e.provider_asset_id = p.provider_asset_id
+            JOIN allowed_listings al ON al.asset_id = w.asset_id
+            JOIN asset_admissions adm ON adm.asset_id = w.asset_id AND NEW.amount_units <= adm.maximum_units
+            JOIN network_families nf ON nf.family = p.family
             JOIN wallet_addresses a ON a.wallet_id = w.id
             WHERE w.id = NEW.wallet_id AND w.asset_id = NEW.asset_id
-              AND p.purpose = 'subscription' AND p.family = 'evm'
+              AND p.purpose = 'subscription'
+              AND ((nf.window_kind <> 'time') = (NEW.first_position IS NOT NULL))
+              AND ((nf.window_kind = 'depth') = (NEW.confirmations IS NOT NULL))
               AND p.state = 'succeeded' AND w.retired_at IS NULL
               AND a.id = NEW.wallet_address_id AND a.verified_at IS NOT NULL
         ) OR EXISTS (
             SELECT 1 FROM judge_subscriptions x
             WHERE x.judge_id = NEW.judge_id AND x.wallet_id = NEW.wallet_id
-              AND x.created_at < NEW.payment_by AND NEW.created_at < x.payment_by
+              AND ((x.first_position IS NULL
+                    AND x.created_at < NEW.payment_by AND NEW.created_at < x.payment_by)
+                OR (x.first_position < NEW.end_position AND NEW.first_position < x.end_position))
         ) THEN RAISE EXCEPTION 'invalid or overlapping subscription request'; END IF;
         RETURN NEW;
     END IF;
     IF OLD.status <> 'pending' OR NEW.status = 'pending' OR
        (OLD.signer, OLD.authorization_id) IS DISTINCT FROM (NEW.signer, NEW.authorization_id) OR
        (OLD.id, OLD.judge_id, OLD.asset_id, OLD.wallet_id, OLD.wallet_address_id,
-        OLD.amount_units, OLD.created_at, OLD.payment_by) IS DISTINCT FROM
+        OLD.amount_units, OLD.created_at, OLD.payment_by,
+        OLD.first_position, OLD.end_position, OLD.confirmations) IS DISTINCT FROM
        (NEW.id, NEW.judge_id, NEW.asset_id, NEW.wallet_id, NEW.wallet_address_id,
-        NEW.amount_units, NEW.created_at, NEW.payment_by)
+        NEW.amount_units, NEW.created_at, NEW.payment_by,
+        NEW.first_position, NEW.end_position, NEW.confirmations)
     THEN RAISE EXCEPTION 'immutable subscription request'; END IF;
     IF NEW.status = 'paid' THEN
         IF NOT EXISTS (
@@ -3000,7 +3220,10 @@ BEGIN
               AND f.origin = 'external'
               AND f.recipient = a.address AND f.amount_units = NEW.amount_units
               AND f.destination_token_account IS NOT DISTINCT FROM a.token_account
-              AND f.block_time >= NEW.created_at AND f.block_time < NEW.payment_by
+              AND ((NEW.first_position IS NULL
+                    AND f.block_time >= NEW.created_at AND f.block_time < NEW.payment_by)
+                OR (f.chain_position >= NEW.first_position AND f.chain_position < NEW.end_position
+                    AND (NEW.confirmations IS NULL OR f.confirmations >= NEW.confirmations)))
         ) THEN RAISE EXCEPTION 'ineligible subscription payment'; END IF;
         NEW.paid_at := clock_timestamp();
         NEW.starts_at := greatest(NEW.paid_at, prior_end);
@@ -3008,7 +3231,8 @@ BEGIN
         UPDATE judges SET subscribed_until = NEW.expires_at WHERE id = NEW.judge_id;
     ELSIF NEW.status = 'expired' AND NOT EXISTS (
         SELECT 1 FROM scan_checkpoints c WHERE c.wallet_id = NEW.wallet_id
-            AND c.through_time >= NEW.payment_by
+            AND ((NEW.first_position IS NULL AND c.through_time >= NEW.payment_by)
+              OR c.through_position >= NEW.end_position - 1)
     ) THEN RAISE EXCEPTION 'incomplete subscription scan'; END IF;
     RETURN NEW;
 END $$;
@@ -3019,13 +3243,14 @@ CREATE TRIGGER retain_subscription BEFORE DELETE ON judge_subscriptions
     FOR EACH ROW EXECUTE FUNCTION reject_history_edit();
 ```
 
-Lock the judge first, then the wallet and request. Reserve one nonoverlapping window per collection address and retain it through `payment_by` even after payment or cancellation. An early renewal prepays the next term. Coverage starts at the later of acceptance or the previous term's end. Only the payment handler writes `judges.subscribed_until`. The paid rows retain the history needed to rebuild that value.
+Lock the judge first, then the wallet and request. Reserve one nonoverlapping window per collection address and retain it through its time or position cutoff even after payment or cancellation. An early renewal prepays the next term. Coverage starts at the later of acceptance or the previous term's end. Only the payment handler writes `judges.subscribed_until`. The paid rows retain the history needed to rebuild that value.
 
 The request serves as the invoice. For high-frequency polling, select pending requests, including past-due requests whose scans have not caught up. Use the wallet ID to resume scanning. Recheck the status and checkpoint under lock before committing results.
 
 ```postgresql
 SELECT s.id, s.judge_id, s.asset_id, s.wallet_id, a.address,
-       s.amount_units, s.created_at, s.payment_by, c.through_position
+       s.amount_units, s.created_at, s.payment_by, s.first_position, s.end_position,
+       s.confirmations, c.through_time, c.through_position
 FROM judge_subscriptions s
 JOIN wallet_addresses a ON a.id = s.wallet_address_id AND a.wallet_id = s.wallet_id
 LEFT JOIN scan_checkpoints c ON c.wallet_id = s.wallet_id
@@ -3110,6 +3335,7 @@ BEGIN
             SELECT 1 FROM outcomes o JOIN rounds r ON r.id = o.round_id
             JOIN round_wallets rw ON rw.round_id = o.round_id AND rw.wallet_id = NEW.wallet_id
             JOIN wallet_provisioning w ON w.wallet_id = rw.wallet_id
+            JOIN network_families nf ON nf.family = w.family
             WHERE o.round_id = NEW.round_id
               AND ((r.settlement_method = 'joint_spend' AND o.kind = 'award')
                    = (NEW.secondary_wallet_id IS NOT NULL))
@@ -3121,8 +3347,8 @@ BEGIN
                 OR (o.kind = 'award' AND (
                     (NEW.purpose = 'consolidate' AND rw.seat = 2)
                     OR (rw.seat = 1 AND (
-                        (w.family = 'bitcoin' AND NEW.purpose = 'award_and_fees')
-                        OR (w.family <> 'bitcoin' AND NEW.purpose IN
+                        (nf.spend_model = 'utxo' AND NEW.purpose = 'award_and_fees')
+                        OR (nf.spend_model = 'account' AND NEW.purpose IN
                             ('award','maintenance_fee','judge_fee')))))))
         ) THEN RAISE EXCEPTION 'invalid submission purpose or source wallet'; END IF;
         RETURN NEW;
@@ -3148,7 +3374,7 @@ BEGIN
     IF NEW.secondary_wallet_id IS NOT NULL AND NEW.state = 'verified' AND
        (SELECT count(*) FROM deposits d
         JOIN finalized_transfers f ON f.id = d.transfer_id
-        WHERE d.round_id = NEW.round_id AND f.evidence_kind = 'btc_output'
+        WHERE d.round_id = NEW.round_id
           AND NEW.spend_evidence->'inputs' @> jsonb_build_array(
               jsonb_build_object('tx_id', f.tx_id, 'vout', f.event_index))) <> 2 THEN
         RAISE EXCEPTION 'joint spend requires both accepted outpoints';
@@ -3157,6 +3383,8 @@ BEGIN
         SELECT 1 FROM rounds r
         JOIN rulesets s ON s.id = r.ruleset_id
         JOIN round_terms t ON t.round_id = r.id
+        JOIN assets a ON a.id = r.asset_id
+        JOIN network_families nf ON nf.family = a.family
         JOIN wallet_addresses src ON src.wallet_id = NEW.wallet_id
         JOIN round_wallets rw ON rw.round_id = r.id AND rw.seat = 1
         JOIN wallet_addresses dst ON dst.wallet_id = rw.wallet_id
@@ -3165,7 +3393,8 @@ BEGIN
           AND f.origin = 'consolidation' AND f.tx_id = NEW.tx_id AND f.amount_units = s.share_units
           AND f.recipient = dst.address
           AND f.destination_token_account IS NOT DISTINCT FROM dst.token_account
-          AND ((f.evidence_kind = 'btc_output' AND f.confirmations >= t.confirmations)
+          AND (t.confirmations IS NULL OR f.confirmations >= t.confirmations)
+          AND (nf.spend_model = 'utxo'
                OR (f.sender = src.address
                    AND f.source_token_account IS NOT DISTINCT FROM src.token_account))
           AND NOT EXISTS (SELECT 1 FROM deposits d WHERE d.transfer_id = f.id)
@@ -3204,7 +3433,7 @@ CREATE TABLE payouts (
 
 A submission is a retryable provider operation. For the default award path, `consolidate` is a separate operation with one finalized internal transfer and no payout row. Select it first. Exclude dependent work from the due queue until verification. A refund has one submission and no consolidation. A joint spend names wallet 1 in `wallet_id` and wallet 2 in `secondary_wallet_id`. The latter is null for all other submissions. Record each decoded input as `{"tx_id":"…","vout":0}` in `spend_evidence.inputs` and independently check ownership and fee inputs.
 
-Each Bitcoin `award_and_fees` submission has three payouts with distinct finalized output indexes. EVM, Solana and Aptos use separate `award`, `maintenance_fee` and `judge_fee` submissions. Even for a hosted judge, keep the two transfers distinct. For SPL, verify each destination ATA against the signed owner, mint and program. Dispatch only the complete, committed set. Record spend evidence including Bitcoin inputs, change, miner fee and transaction ID. Mark a submission verified and link all its outputs in one transaction under the round lock. Never edit a verified submission.
+Each Bitcoin `award_and_fees` submission has three payouts with distinct finalized output indexes. Account networks, including the future NEAR adapter, use separate `award`, `maintenance_fee` and `judge_fee` submissions. Even for a hosted judge, keep the two transfers distinct. For SPL, verify each destination ATA against the signed owner, mint and program. Dispatch only the complete, committed set. Record spend evidence including Bitcoin inputs, change, miner fee and transaction ID. Mark a submission verified and link all its outputs in one transaction under the round lock. Never edit a verified submission.
 
 ```sql
 CREATE FUNCTION check_payout() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -3224,11 +3453,12 @@ BEGIN
         JOIN round_terms t ON t.round_id = r.id
         JOIN payment_submissions b ON b.round_id = r.id AND b.id = NEW.submission_id
         JOIN wallet_provisioning w ON w.wallet_id = b.wallet_id
+        JOIN network_families nf ON nf.family = w.family
         LEFT JOIN payment_instructions i ON i.round_id = r.id AND i.seat = NEW.seat
         LEFT JOIN finalized_transfers f ON f.id = NEW.transfer_id
         WHERE r.id = NEW.round_id
           AND b.purpose = CASE WHEN NEW.kind = 'refund' THEN 'refund'
-                               WHEN w.family = 'bitcoin' THEN 'award_and_fees'
+                               WHEN nf.spend_model = 'utxo' THEN 'award_and_fees'
                                ELSE NEW.kind END
           AND NEW.recipient = CASE NEW.kind
               WHEN 'maintenance_fee' THEN s.fee_recipient
@@ -3250,7 +3480,8 @@ BEGIN
                                   WHEN 'judge_fee' THEN t.judge_token_account
                                   WHEN 'refund' THEN i.refund_token_account
                                   WHEN 'award' THEN i.award_token_account END)
-               AND ((f.evidence_kind = 'btc_output' AND f.confirmations >= t.confirmations)
+               AND (t.confirmations IS NULL OR f.confirmations >= t.confirmations)
+               AND (nf.spend_model = 'utxo'
                  OR EXISTS (SELECT 1 FROM wallet_addresses d
                             WHERE d.wallet_id = b.wallet_id
                               AND d.address = f.sender
@@ -3471,6 +3702,52 @@ CREATE TRIGGER valid_order BEFORE INSERT OR UPDATE ON treasury_conversions
 ```
 
 Serialize selection on receipt IDs before inserting allocations, then perform the second read and reserve in the same transaction. Lock the order before changing any operation. Keep inputs and operation request references immutable. Require the worker to validate state transitions, generation, actual allowance, committed quote and decoded evidence. Keep the original request even when its deadline passes. An expired quote stops **new dispatch**. It cannot undo a previously submitted swap. Link operation expenses once and split finalized output before setting `confirmed` in the same commit. When an operation definitively fails, close and release the order only after resolving its effects. A later attempt uses a new order. Forbid deletes of orders and operations and restrict valuation backfills to previously unknown fields.
+
+### Broadcast attempts
+
+The launch schema installs this empty table for future use. Managed workers use durable provider references and have no write access to the journal. Once enabled, keep one journal per logical [application broadcast](#application-broadcasts), including preparatory operating transfers and treasury approvals. Each attempt has exactly one parent. The parent's existing lease and generation fence the worker. Record setup as an operating transfer. A signing API call by itself never completes the parent.
+
+```sql
+CREATE TABLE broadcast_attempts (
+    payment_id uuid REFERENCES payment_submissions,
+    operating_id uuid REFERENCES operating_transfers,
+    treasury_id uuid REFERENCES treasury_operations,
+    CHECK (num_nonnulls(payment_id, operating_id, treasury_id) = 1),
+    operation_kind text GENERATED ALWAYS AS
+        (CASE WHEN payment_id IS NOT NULL THEN 'payment'
+              WHEN operating_id IS NOT NULL THEN 'operating' ELSE 'treasury' END) STORED,
+    operation_id uuid GENERATED ALWAYS AS (coalesce(payment_id, operating_id, treasury_id)) STORED,
+    attempt integer NOT NULL CHECK (attempt > 0),
+    network_id uuid NOT NULL REFERENCES networks,
+    execution_profile signed_text NOT NULL,
+    sender payment_address NOT NULL,
+    key_ref signed_text NOT NULL,
+    nonce asset_amount NOT NULL,
+    unsigned_ref signed_text NOT NULL,
+    validity jsonb NOT NULL CHECK (jsonb_typeof(validity) = 'object'),
+    signed_ref signed_text,
+    tx_id chain_ref,
+    state text NOT NULL CHECK (state IN
+        ('prepared','signed','unknown','submitted','finalized','ineffective')),
+    resolution_ref signed_text,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (operation_kind, operation_id, attempt),
+    UNIQUE (network_id, tx_id),
+    CHECK ((signed_ref IS NULL) = (tx_id IS NULL)),
+    CHECK (state = 'ineffective' OR ((state = 'prepared') = (tx_id IS NULL))),
+    CHECK ((state IN ('finalized','ineffective')) = (resolution_ref IS NOT NULL))
+);
+CREATE UNIQUE INDEX one_effective_attempt ON broadcast_attempts (operation_kind, operation_id)
+    WHERE state <> 'ineffective';
+CREATE UNIQUE INDEX one_active_nonce ON broadcast_attempts (network_id, sender, key_ref, nonce)
+    WHERE state <> 'ineffective';
+CREATE TRIGGER retain_attempt BEFORE DELETE ON broadcast_attempts
+    FOR EACH ROW EXECUTE FUNCTION reject_history_edit();
+```
+
+Only the transaction worker can append or advance attempts. Under the parent lock verify the network, profile, wallet, access key, destination, amount and operation against the pinned intent. Serialize nonce allocation under a stable sender and key identity shared by all workers. Keep immutable payload references, validity data and transaction IDs once assigned. Use a stable signing request ID per attempt. Preserve all earlier records and observations in the audit trail.
+
+Commit `prepared` before signing, then `signed` with the returned material before sending. Treat a crash after that commit as a possible broadcast. Advance to `submitted` or `unknown`, then reconcile to `finalized` only with verified effects. Only a documented proof of no possible effect permits `ineffective` and a subsequent attempt. A timeout does not qualify. For EVM a nonce can remain usable indefinitely. For NEAR check both transaction validity and outstanding receipts. Hold any partial or ambiguous outcome and prevent a second spend. Update the parent and linked finalized evidence atomically.
 
 ### Reports, progress and audit trail
 
@@ -3802,8 +4079,8 @@ BEGIN
         LEFT JOIN wallets w ON w.id = p.wallet_id AND w.retired_at IS NULL
         LEFT JOIN wallet_addresses d ON d.wallet_id = w.id
         WHERE r.id = NEW.round_id AND r.state = 'provisioning'
-          AND ((a.asset_type = 'spl_token') = (NEW.judge_token_account IS NOT NULL))
-          AND ((a.asset_type = 'spl_token') = (NEW.fee_token_account IS NOT NULL))
+          AND (a.token_accounts = (NEW.judge_token_account IS NOT NULL))
+          AND (a.token_accounts = (NEW.fee_token_account IS NOT NULL))
           AND ((r.judge_mode = 'hosted' AND NEW.judge_payout_authorization_id IS NULL
                AND NEW.judge_payout_address = s.fee_recipient
                AND NEW.judge_token_account IS NOT DISTINCT FROM NEW.fee_token_account)
@@ -3862,7 +4139,7 @@ BEGIN
                  AND e.assessment_id = NEW.promotion_assessment_id
                  AND e.share_units = s.share_units AND e.fee_recipient = s.fee_recipient
                  AND (NEW.settlement_method = 'consolidate'
-                      OR (e.family = 'bitcoin' AND e.supports_joint_spend))
+                      OR (e.spend_model = 'utxo' AND e.supports_joint_spend))
                WHERE m.id = NEW.match_id AND l.id = NEW.lobby_id
                  AND m.state = 'matched' AND l.state = 'matched'
                  AND m.closed_at < least(m.review_by, l.expires_at)
@@ -3918,9 +4195,10 @@ BEGIN
           AND t.frozen_at >= NEW.created_at AND t.frozen_at < NEW.provision_by
           AND (SELECT count(*) FROM resolved_instructions i
                WHERE i.round_id = NEW.id) = 2
-          AND EXISTS (SELECT 1 FROM assets a WHERE a.id = NEW.asset_id
-                      AND ((a.family IN ('bitcoin','solana')) = (t.first_position IS NOT NULL))
-                      AND ((a.family = 'bitcoin') = (t.confirmations IS NOT NULL)))
+          AND EXISTS (SELECT 1 FROM assets a JOIN network_families f USING (family)
+                      WHERE a.id = NEW.asset_id
+                      AND ((f.window_kind <> 'time') = (t.first_position IS NOT NULL))
+                      AND ((f.window_kind = 'depth') = (t.confirmations IS NOT NULL)))
           AND NOT EXISTS (SELECT 1 FROM round_wallets rw JOIN wallets w ON w.id = rw.wallet_id
                           WHERE rw.round_id = NEW.id AND w.retired_at IS NOT NULL) THEN
         RETURN NEW;
@@ -3982,7 +4260,8 @@ DO $$
 DECLARE
     rel text;
 BEGIN
-    FOREACH rel IN ARRAY ARRAY['proposal_revisions','proposal_targets','proposal_group_targets',
+    FOREACH rel IN ARRAY ARRAY['network_families','asset_standards','alternative_price_sources',
+        'proposal_revisions','proposal_targets','proposal_group_targets',
         'match_participants','endorsements','round_wallets','payment_instructions','round_terms',
         'round_authorizations','finalized_transfers','deposits','decisions','outcomes',
         'round_spending_reports','judge_subscription_wallets','lobby_events','round_events',
@@ -4003,17 +4282,19 @@ Use the same sampled action time for the final endorsement and `closed_at`, or t
 
 ### Release gates
 
-Run the same Go logic and PostgreSQL migrations in every stage. No phase can infer a production capability solely from an earlier test. Keep features disabled until their evidence is recorded.
+Run the same Go logic and PostgreSQL migrations in every stage. The initial deployment requires the managed routes in the [launch matrix](#network-coverage). Tests for future integrations can use isolated fixtures. Live signing-only tests are [expansion gates](#enabling-a-signing-only-network). No phase can infer a production capability solely from an earlier test. Keep features disabled until their evidence is recorded.
 
 | Stage | Required exercise and exit criteria |
 | --- | --- |
 | Deterministic tests | Fixture adapters for provider, chain, pricing, exchange, signatures and time. Exercise failures, real database races, crash recovery, billing and every lifecycle branch on each change. No external spend. |
 | Live read-only probes | Verify real mappings, prices and batch timestamps. Probe indicative liquidity on the actual chain. Limit firm quotes to permitted validation. Do not sign or send. Keep these separate from routine tests. |
 | Local Anvil fork | Pin Base mainnet block and hash. Seed local balances. Execute deployed token rules, allowance and exchange calls against fork state. Verify exact balances, minimum proceeds, gas and reverts, then reset. Use fixtures for off-chain liquidity and expired quotes. No production keys or public broadcasts. |
-| Circle testnet | Acquire test USDC from a faucet. Use Base Sepolia and two fresh SCAs at zero ETH. Send from independently controlled payers. Verify managed creation, sponsorship, callbacks, finality, consolidation, 9.50/0.30/0.20 payouts, each 5 USDC refund, renewals and recovery. Measure first transfers, later transfers and fresh-wallet refunds. Expect zero swaps. Use deterministic economic data. Public testnet liquidity is irrelevant. |
-| Controlled mainnet USDC | Complete operator review of custody and launch obligations, provider terms and licensing, funding, access, limits, alerting and outage recovery. Verify issuer addresses, decimals, finality and actual billing. Validate a low-value success and refund. Reconcile invoice differences and replace preliminary cost assumptions before opening to contributors. |
-| First non-USDC asset | Validate exact-size evidence and a controlled treasury approval and sale with separate authority. Reconcile two receipts into one trade and test an unavailable exchange after collection. Prove safe handling of timeouts and excess exposure. |
-| Additional network or provider | Verify account types, token accounts, gas funding, chain finality, fee and volume limits, recovery, custody, USDC identity and treasury execution independently. Re-run both settlement and refund tests. |
+| Circle test networks | Run all 11 [managed test networks](#network-coverage) with independent payers. Test both winners, each single-seat refund, subscriptions, fees and recovery. For Base Sepolia use fresh SCAs at zero ETH and verify 9.50/0.30/0.20 USDC, each 5 USDC refund and zero swaps. Measure setup, first transfers, later transfers and fresh-wallet refunds. Use deterministic prices and liquidity. |
+| Managed execution boundary | Run with the application broadcaster absent, no raw signing credentials and read-only RPC endpoints. Verify Circle submission and status reconciliation for payouts, refunds and direct gas top-ups. Reject a signing-only route even if it has a valid listing and a complete profile. |
+| Controlled mainnet validation | Complete operator review of custody, provider terms and licensing, funding, access, quotas, alerts and outages. On every required route verify chain identity, exact listed currency, precision, finality and billing. Validate a controlled success and refund. Reconcile charges and replace estimated costs before public use. |
+| Currency readiness | Test native assets and each enabled token standard. Validate exact amounts and a controlled non-target treasury sale with separate authority per exchange path. Reconcile two receipts into one trade. Prove recovery from exchange outages after collection, timeouts and excess exposure. |
+| Initial deployment | Reconcile the manifest with Circle's managed network list. Require a working listed payment currency, tested recovery, funding capacity and monitoring on each of the 11 networks. Confirm that `allow_application_broadcasts` and `allow_unlisted_assets` are false. Reject enabled signing-only mappings. Open the verified managed routes together. |
+| Ongoing expansion | Repeat the applicable tests for new chains, providers, standards and assets. Reconcile network changes with Circle's matrix and currency changes with the listing catalog independently. Disable new work during revalidation of affected capabilities. |
 
 ### Pricing and capacity cases
 
@@ -4123,7 +4404,13 @@ Use two provider fixtures with different identifiers for the same network. Exerc
 
 | Scenario | Required assertions |
 | --- | --- |
-| Route selection | Check all five enable flags and the required capabilities. A signing-only provider, unsupported refund path or mismatch between token and network cannot open a round. Equal priorities break by mapping UUID. |
+| Route selection | Check all five enable flags and route capabilities. Reject a missing managed capability, unsupported refund path or asset on a different network. Equal priorities break by mapping UUID. A managed outage cannot select an application route at launch. |
+| Launch inventory | Remove a managed network, reader, required fee source or viable listed asset and check that release validation fails. Verify separate test and production IDs. Absence of NEAR, generic EVM and the application worker must pass. |
+| Signing-only exclusion | With the policy absent or false, enable all mapping flags on a verified signing-only fixture. Check that it yields no eligible route, new proposal target, subscription, funding instruction or treasury trade. Reject NEAR or generic EVM codes labeled as managed. Discovery cannot activate them. |
+| Managed Arbitrum | Reconcile a pending transaction without relying on cancellation or acceleration. |
+| Currency policy | Test native, issued, newly listed, delisted, unknown, stale and unmapped assets. Even manual approval and alternative price evidence cannot admit an unlisted currency at launch. Under future opt-in require matching current source evidence. Never admit unknowns. Complete existing payments after delisting. |
+| New currency or family | Register a second listed token on a live route and publish tested amounts without a release. Exercise a zero-decimal asset, an amount wider than 256 bits, a fractional unit and a pool above the adapter limit. Exercise a fixture family and standard through discovery, signatures, verification, pricing, wallet creation, settlement, subscription windows and refunds. |
+| No local USDC | Verify independent, sized benchmark evidence and a real local fee path. Reject expired or missing evidence, inconsistent environments, a remote target or a synthetic cross-chain quote. |
 | No route at promotion | Roll back the second endorsement and handoff. A retry before expiry may succeed once a valid mapping is enabled. |
 | Disable during selection | Race a route update against wallet insertion in both orders. Either reselect before commit or retain the already bound mapping. Never call both providers for one wallet job. |
 | New preferred provider | Round 501 still pays or refunds through its original wallets after disabling its mapping. Round 504 selects the new provider. Updating the old wallet's route or filled reference fails. |
@@ -4134,10 +4421,25 @@ Use two provider fixtures with different identifiers for the same network. Exerc
 | Solana refund | Check the exact refund owner and ATA, including a closed ATA and insufficient SOL. Never redirect payment. |
 | Aptos APT and Fungible Asset | Reject a wrong metadata object, failed transaction and secondary store. Credit one confirmed transfer even if multiple event formats describe it. Refund the sole funded seat from its original wallet. |
 | Arc USDC | One underlying balance, one six-decimal funding record, exact 18-decimal gas accounting and no duplicate deposit or progress. |
-| Additional EVM network | Register another tested chain without editing the match state machine. A pending Arbitrum spend cannot require cancellation or acceleration. |
 | Grouped USDC goal | Two eligible wins on different networks add once each. Reject an unlisted network, incompatible decimals, mixed environments or a second target for the same asset. Adding a group member later leaves the signed list unchanged. |
 | Settlement and fees | Test both outcomes with native and token assets. Fee funding, sponsorship and account setup never decrement a signed award or full refund. |
 | Cost floor and operating funds | Compare sponsored and direct gas funding, include residual balances and reject an uneconomical offer. A top-up equal to the share credits no seat. Reject an operating wallet as a seat or subscription wallet. |
+
+### Enabling a signing-only network
+
+This is a later rollout, independent of the currency listing policy. Enable one concrete network at a time. Keep the existing round state machine, signed agreement, two-wallet model and exact payout rules.
+
+1. **Register a disabled route.** Select a specific chain from a trusted directory and verify its identity, endpoints and environment. Use `execution_mode = application`. Keep `provider_networks.enabled` and `application_verified` false while staging. For generic EVM the shared `EVM` code identifies a Circle wallet integration. Give each chain its own registry ID (for example `eip155:56` for BNB Smart Chain), RPC endpoints, fee budget, finality policy and catalog mappings. Never pool chain histories or accept caller-supplied RPC endpoints.
+2. **Install and test the extension.** Connect Circle signing, direct funding, the [broadcast worker](#application-broadcasts), journal, independent scanner, balance reader and alerting. Bind them to the versioned `execution_profile`. Run the applicable [network rules](#network-specific-rules) on testnet in an isolated deployment. Validate key access, transaction construction, replay protection, costs, continuous scanning, recovery and finalized effects. Test both winners, each refund, subscriptions and treasury execution without managed callbacks.
+3. **Activate explicitly.** Verify that all other unapproved application mappings remain disabled. Record the tested profile, signer capabilities and approval. Enable `allow_application_broadcasts` under the deployment lock, then enable only that verified mapping and the exact listed assets and amounts that pass normal admission. Use a restricted rollout for mainnet validation before public discovery. The deployment switch alone cannot qualify a route. Leave `allow_unlisted_assets` unchanged.
+4. **Withdraw safely.** Disable the affected mapping for new admissions. To stop all new application routes reset the execution policy to false. Recheck the gate at promotion and before opening collection. Keep workers and credentials for pinned obligations until all payments, refunds and uncertain effects are reconciled. Managed routes continue independently.
+
+| Expansion test | Required assertions |
+| --- | --- |
+| Opt-in and rollback | A complete profile becomes selectable only after both deployment and mapping approval. Reject missing signing capability, unverified profiles and absent direct fee funding. Disable the mapping mid-round and fulfill previously opened payment windows using the original wallet. |
+| NEAR effects | Test account setup, access key changes, storage registration, delayed and failed receipts, attached funds, duplicate events and a credit near cutoff. Confirm the scanner covers all relevant shards. Hold incomplete evidence. |
+| Journal recovery | Crash before and after signing and sending. Race a retry and a delayed successful result. Prevent reuse of a live nonce or a second effective operation. Check failed and expired attempts against final effects before replacement. |
+| Generic EVM | Configure two real chain IDs with the same Circle code and address. Reject a wrong node or chain ID, keep nonces, balances, charges and scans separate, test direct gas and recover an unknown submission. |
 
 ### Query plan checks
 
@@ -4148,9 +4450,9 @@ Load representative active and historical data in a disposable database, run `AN
 This is a fresh-install reference. For an existing deployment use a separate, reviewed migration.
 
 1. Keep old renderers, agreements, evidence and wallet mappings readable. Inventory active work first. Back up and rehearse restore and replay on an isolated copy.
-2. Add nullable history links and new tables before enabling new writes. Keep unknown historical facts explicit. Never fabricate old quote IDs, activation times or billing amounts to satisfy fresh-install constraints. Grandfather existing signed obligations through a versioned compatibility path.
-3. Register verified policies, addresses, budgets, listing mappings and tested accounts disabled. Advance admission policy versions. Deploy the technical `finish_verification()` guard, separate `check_assessment()`, readers, writers and transition checks together. A historical generic native-gas quote cannot grant new admission.
-4. Verify the new policy, prices, exact quote legs or identity branches and capacity before enabling a route. Serialize activation. For a first approval, turn on the verified flags and publish the initial economic pass inside one transaction using precomputed evidence. Roll back if no amount passes. Reconcile pre-existing payment work by pinned ID independently.
+2. Seed family and standard definitions. Backfill canonical locators, movement kinds and existing time windows. Classify managed and signing-only routes separately. Install `execution_policy` with application broadcasting disabled before switching the admission views. Keep existing wallet IDs and signed terms stable. Add nullable history links and new tables before enabling new writes. Keep unknown historical facts explicit. Never fabricate old quote IDs, activation times or billing amounts to satisfy fresh-install constraints. Grandfather existing signed obligations through a versioned compatibility path.
+3. Verify unit scales and maximum amounts, and check stored integer values before changing amount types. Install the listing gate with unlisted assets disabled. Import the deployment manifest and register verified policies, addresses, budgets, listing mappings and tested accounts disabled. Collect technical evidence for each launch standard, including native currency. Advance admission policy versions. Deploy the technical `finish_verification()` guard, separate `check_assessment()`, readers, writers and transition checks together. A historical generic native-gas quote cannot grant new admission.
+4. Verify the new policy, prices, exact quote legs or identity branches and capacity before enabling a route. Serialize activation. For a first approval, turn on the verified flags and publish the initial economic pass inside one transaction using precomputed evidence. Roll back if no amount passes. Keep public admission closed until the managed launch matrix passes. Use the separate [signing-only rollout](#enabling-a-signing-only-network) for later extensions. Reconcile pre-existing payment work by pinned ID independently.
 5. Roll back activation by stopping new admissions and discretionary trades, preserving existing workers and evidence. Never undo a confirmed external effect with a database rollback.
 
 ### Install the schema
