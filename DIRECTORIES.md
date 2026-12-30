@@ -69,11 +69,6 @@ We should also organize the existing documentation before we accumulate more of 
 │   ├── 000004_rounds.up.sql
 │   └── 000005_payments.up.sql
 │
-├── seeds/
-│   ├── development/
-│   ├── staging/
-│   └── production/
-│
 ├── tests/
 │   ├── integration/
 │   ├── acceptance/
@@ -394,10 +389,6 @@ For our first implementation, I would create a smaller subset of the proposed st
 │   ├── worker/
 │   └── postgres/
 ├── migrations/
-├── seeds/
-│   ├── development/
-│   ├── staging/
-│   └── production/
 ├── tests/
 ├── docs/
 ├── go.mod
@@ -409,11 +400,3 @@ For our first implementation, I would create a smaller subset of the proposed st
 **My recommended implementation order** is documentation organization, Go application initialization, PostgreSQL migrations, identity and authentication, proposals, matchmaking, rounds, simulated payments, and finally external payment integrations.
 
 That gives us a path to testing a complete funding lifecycle before introducing the complexity of real blockchain infrastructure.
-
-## 9. Schema migrations and environment seeds
-
-Keep numbered schema changes in `migrations/`. Store network definitions, native assets and expected provider mappings as numbered SQL files in `seeds/<environment>/`. Development uses testnets and production uses mainnets. Reserve `seeds/staging/` for a future staging deployment, as described in [ENVIRONMENTS.md](./ENVIRONMENTS.md).
-
-During deployment, apply the shared migrations first, then apply pending seeds from the one directory matching the target database's environment. Track seed versions separately from schema versions, including the environment in the seed history. Reject an unknown or mismatched environment before writing data. Add a new numbered file for later changes and preserve applied files.
-
-Let PostgreSQL generate network UUIDs. Resolve a network in later seeds by its unique `networks.identifier` and use the resulting `id` for foreign keys. Check that each required lookup resolves exactly one row. Keep new networks disabled until verification and preserve operational settings on existing records. See the [network registry](./ARCHITECTURE4.md#network-and-provider-registry) for the identity constraints.

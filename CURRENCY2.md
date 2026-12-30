@@ -573,6 +573,8 @@ This gives us predictable behavior across every blockchain family with minimal m
 
 ## 9. Seeding the Network Registry from Version-Controlled JSON
 
+> **Superseded proposal.** Section 9 records the earlier JSON approach. [Section 10](#10-go-migrations-and-stable-seed-ids) describes the current decision to use numbered Go migrations for both schema changes and seed data.
+
 I would recommend a **version-controlled JSON configuration file combined with an idempotent database seeding command**.
 
 We would populate the database during deployment, before the application starts. PostgreSQL would be the runtime source of truth.
@@ -744,51 +746,72 @@ No database schema migration would be necessary unless the network introduced ne
 
 **My preference is to explicitly configure networks and dynamically discover currencies.** Networks are few, relatively stable and require deliberate integration. Currencies are numerous and continuously changing. This distinction gives us a straightforward initialization process without requiring a deployment every time a new token becomes available.
 
-## 10. Seeding the Network Registry with SQL Data Migrations
+## 10. Go Migrations and Stable Seed IDs
 
-Yes, this is a perfectly valid approach. These are commonly called **data migrations**.
+Define schema changes and seed data in **numbered Go files under `migrations/`**. Apply them in one ordered sequence and record each version once per database. This lets a migration create a table, the next populate it, and later migrations reference those rows. The Go code can execute parameterized SQL inside the migration transaction.
 
-Having reconsidered our requirements, I would actually favor this approach for our initial network registry. My previous recommendation introduced a separate seeding mechanism largely to avoid writing additional migrations, but adding networks should be relatively infrequent.
-
-### 10.1. Proposed directory structure
+### 10.1. One migration history
 
 ```text
 migrations/
-    001_create_network_families.sql
-    002_create_networks.sql
-    003_create_assets.sql
-    004_create_providers.sql
-    005_create_provider_networks.sql
-    006_create_coingecko_networks.sql
-
-    007_seed_network_families.sql
-    008_seed_networks.sql
-    009_seed_native_assets.sql
-    010_seed_providers.sql
-    011_seed_provider_networks.sql
+    001_create_networks.go
+    002_seed_networks.go
+    003_create_assets.go
+    004_seed_native_assets.go
+    005_create_providers.go
+    006_seed_providers.go
+    007_create_provider_networks.go
+    008_seed_provider_networks.go
 ```
 
-For example, `008_seed_networks.sql` could contain the following statement.
+In this example, `001_create_networks.go` creates and populates the network family definitions before creating `networks`. Every environment applies the same migration versions and schema. Only the seed rows vary by environment.
 
-```sql
-INSERT INTO networks (
-    identifier,
-    name,
-    family,
-    environment,
-    native_symbol
+### 10.2. Select seed data in Go
+
+The Go migration code reads [`NETWORK_ENV`](./ENVIRONMENTS.md#4-managing-configuration) directly from the process environment. Before applying pending migrations, validate the value against `APP_ENV` and the target database's deployment identity. Development uses `testnet` and production uses `mainnet`. Abort on a missing, unknown or mismatched value.
+
+For example, the network and native asset migrations can use the same Go helper to select the Ethereum network UUID. The UUIDs below are illustrative.
+
+```go
+const (
+    ethereumMainnetID = "f96b30dc-4a59-4d30-95e5-c4f96031965c"
+    ethereumSepoliaID = "9609d9b1-3e2d-47b1-982d-8f79e35a763a"
 )
-VALUES
-    ('eip155:1', 'Ethereum', 'evm', 'mainnet', 'ETH'),
-    ('eip155:8453', 'Base', 'evm', 'mainnet', 'ETH'),
-    ('eip155:137', 'Polygon', 'evm', 'mainnet', 'POL'),
-    ('solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
-     'Solana', 'solana', 'mainnet', 'SOL');
+
+func ethereumNetworkID() (string, error) {
+    env, ok := os.LookupEnv("NETWORK_ENV")
+    if !ok {
+        return "", errors.New("NETWORK_ENV is required")
+    }
+    switch env {
+    case "mainnet":
+        return ethereumMainnetID, nil
+    case "testnet":
+        return ethereumSepoliaID, nil
+    default:
+        return "", fmt.Errorf("invalid NETWORK_ENV %q", env)
+    }
+}
 ```
 
-The database generates the UUIDs automatically.
+Changing an environment variable does not rerun a completed migration. Keep each database bound to its original environment.
 
-### 10.2. Are there any drawbacks?
+### 10.3. Assign fixed UUIDs to seeded records
+
+Generate each seed UUID once when authoring the migration and commit it as a named Go constant. Supply it explicitly as the primary key on insert. A later migration can use that same constant as a foreign key without looking up the row by name or symbol.
+
+For example, on mainnet the following two migrations create related rows.
+
+| Migration | Row | Explicit primary key | Foreign key |
+|---|---|---|---|
+| `002_seed_networks.go` | Ethereum mainnet | `networks.id = ethereumMainnetID` | — |
+| `004_seed_native_assets.go` | Native ETH on Ethereum | `assets.id = ethereumMainnetETHID` | `assets.network_id = ethereumMainnetID` |
+
+The asset has its own fixed UUID, for example `const ethereumMainnetETHID = "f6bd4dec-b4f1-434c-9ec6-796253d2742c"`. A subsequent provider mapping can use `ethereumMainnetETHID` as its `asset_id`. Sepolia and its native asset each have distinct UUIDs.
+
+Keep published constants and migration behavior stable. Give new records new IDs and make corrections in a later migration. The database default `gen_random_uuid()` remains available for records created at runtime, including dynamically discovered assets. Section 11 explains the roles of `identifier` and `caip2`.
+
+### 10.4. Migration tradeoffs
 
 | Drawback | Significance for us |
 |---|---|
@@ -799,7 +822,7 @@ The database generates the UUIDs automatically.
 | Rolling back a migration could remove referenced data | Avoid destructive rollbacks once assets are in use. |
 | External API verification cannot reliably happen during migration | Perform verification separately before activation. |
 
-### 10.3. What should be seeded through migrations?
+### 10.5. What should be seeded through migrations?
 
 | Data | Mechanism |
 |---|---|
@@ -818,19 +841,19 @@ The database generates the UUIDs automatically.
 
 One adjustment to our existing schema would be necessary if we seed CoinGecko mappings before verification. The `coingecko_networks.verified_at` column currently requires a value. I would make it nullable until verification succeeds.
 
-### 10.4. Adding a new network later
+### 10.6. Adding a new network later
 
 Suppose we decide to support another EVM network. We simply introduce a new migration.
 
 ```text
-042_add_new_network.sql
+042_add_new_network.go
 ```
 
 That migration creates the network, native currency and expected provider mappings. Verification and activation happen subsequently.
 
 There is no need to modify previously applied migrations.
 
-### 10.5. Revised recommendation
+### 10.7. Revised recommendation
 
 I would eliminate the JSON configuration files and dedicated seeding command from my previous proposal for the initial registry.
 
@@ -839,8 +862,6 @@ Our existing [ARCHITECTURE4.md](./ARCHITECTURE4.md#network-and-provider-registry
 **Use migrations for relatively static reference data, background workers for dynamic discovery, and explicit verification for operational activation.**
 
 This gives us version control, automatic initialization, reproducible deployments, and fewer moving parts.
-
-> **Directory layout update.** The [current directory plan](./DIRECTORIES.md#9-schema-migrations-and-environment-seeds) separates shared schema migrations in `migrations/` from numbered SQL seeds in `seeds/development/`, `seeds/staging/` and `seeds/production/`. This replaces the combined layout in section 10.1.
 
 ## 11. Distinguishing Internal Network Identifiers from CAIP-2 Identifiers
 
@@ -880,10 +901,10 @@ Each identifier has a distinct responsibility.
 
 | Field | Purpose |
 |---|---|
-| `id` | Internal database primary key and foreign key references |
-| `identifier` | Stable application-specific identifier for APIs, messages and seed scripts |
+| `id` | Internal database primary key and foreign key references. Seed migrations supply a fixed UUID. |
+| `identifier` | Stable application-specific identifier for APIs and messages |
 | `caip2` | Standardized network identifier for interoperability and external provider mapping |
 
 I would also explicitly add a `caip19` field to `assets`, as previously discussed.
 
-**The existing architecture documents have yet to incorporate these two additional fields.** My previous SQL examples should have reflected that proposed schema change.
+**The existing architecture documents have yet to incorporate these two additional fields.** The SQL above illustrates the proposed schema. The numbered Go migrations in [section 10](#10-go-migrations-and-stable-seed-ids) define how to create and populate it.
