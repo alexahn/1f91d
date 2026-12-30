@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>USDC round costs · 1F91D</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;max-width:1070px;padding:clamp(18px,4vw,52px);font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#142637;font-variant-numeric:tabular-nums}
+h1,h2,p{margin:.3em 0 .7em}h1{letter-spacing:-.035em;line-height:1.1;font-size:clamp(30px,4.2vw,44px)}
+h2{font-size:20px;letter-spacing:-.015em}
+.kicker{color:#07655d;font-size:12px;font-weight:750;letter-spacing:.12em;text-transform:uppercase}
+section,details{padding:clamp(14px,2vw,24px);border:1px solid #d5dfe7;background:white;border-radius:14px;margin:16px 0}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(195px,100%),1fr))}
+label,th,small,.note{color:#45596b;font-size:14px} label{display:block;font-weight:600}
+input,select,button{background:#fff;color:inherit;font:inherit;border:1px solid #aabad0;border-radius:6px;padding:8px}
+input,select{width:100%;margin-top:4px;color:#102537;font-size:16px}button,summary{cursor:pointer;color:#075c56;font-weight:650}
+button{font-size:14px} .actions{display:flex;gap:10px;align-items:center;justify-content:space-between;margin-top:16px;flex-wrap:wrap}
+.scroll{overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:15px}th,td{padding:11px 9px;border-bottom:1px solid #dfe7ec;text-align:right}
+th:first-child,td:first-child{text-align:left}th{font-weight:600}tr.active{background:#edf4f8}
+.good{color:#09634b;font-weight:700}.bad{color:#aa352b;font-weight:700}.note{margin-top:12px}
+a{color:#005fa3}summary{margin-bottom:8px}ul{padding-left:21px}li{margin:9px 0}
+#summary{font-size:18px}#error{font-weight:600;color:#aa352b}
+</style>
+</head>
+<body>
+<header><div class="kicker">1F91D · 30 December 2026 · USDC</div>
+<h1>What remains of the 3% fee?</h1>
+<p>Two contributors fund a round in the same currency. The platform earns 6% of one share. Gas, wallet charges and token account deposits come from the platform budget.</p></header>
+<form id="controls">
+<section>
+<div class="grid">
+<label>USDC per contributor<select id="share"><option selected>5</option><option>10</option><option>20</option><option>50</option><option>100</option></select></label>
+<label>Wallet cost per seat ($)<input id="wallet" type="number" min="0" step="any" value="0.05" required></label>
+<label>Other costs per round ($)<input id="other" type="number" min="0" step="any" value="0" required></label>
+<label>Max Ethereum wait (hours)<input id="wait" type="number" min="0" max="24" step="1" value="24" required></label>
+</div>
+<div class="actions"><strong id="summary" aria-live="polite"></strong><button type="reset">Reset assumptions</button></div>
+<p id="error" role="alert" hidden>Check the inputs. Enter nonnegative amounts and a whole number of hours from 0 to 24.</p>
+</section>
+<main id="result" aria-live="polite">
+<section>
+<h2>Estimated costs for one completed round</h2>
+<div class="scroll"><table>
+<thead><tr><th>Scenario</th><th>Network¹</th><th>Deposits²</th><th>Wallets + other</th><th>Remaining</th></tr></thead>
+<tbody id="outcomes"></tbody></table></div>
+<p class="note">¹ Includes an assumed 5% Circle processing fee on transaction gas. ² Counts the full Solana deposit as unavailable. No recovery or subsidy is assumed. Enter separate setup charges and other expenses above.</p>
+</section>
+<section>
+<h2>Remaining revenue by denomination</h2>
+<div class="scroll"><table><thead><tr><th>Share</th><th>Revenue</th><th>ETH immediate</th><th id="delayTitle">ETH with wait</th><th>AVAX</th><th>Solana</th></tr></thead><tbody id="ladder"></tbody></table></div>
+<p class="note" id="risk"></p>
+<p class="note">Ethereum shows historical means. Avalanche and Solana show costs at the selected inputs. Positive results still have to cover any unmodeled refunds, taxes, failed transactions, monitoring and other expenses.</p>
+</section>
+</main>
+<section>
+<h2>Network assumptions</h2>
+<div class="grid">
+<label>ETH price ($)<input id="eth" type="number" min="0.000001" step="any" required value="1536.58"></label>
+<label>Ethereum gas per round<input id="egas" type="number" min="1" step="1" required value="800000"></label>
+<label>AVAX price ($)<input id="avax" type="number" min="0.000001" step="any" required value="5.49"></label>
+<label>Avalanche gas per round<input id="agas" type="number" min="1" step="1" required value="800000"></label>
+<label>AVAX gas price (nAVAX)<input id="aprice" type="number" min="0" step="any" required value="22.164"></label>
+<label>SOL price ($)<input id="sol" type="number" min="0.000001" step="any" required value="59.30"></label>
+<label>SOL per transfer<input id="fee" type="number" min="0" step="any" required value="0.0000388"></label>
+<label>Extra recipient ATAs funded<input id="extra" type="number" min="0" max="7" step="1" required value="0"></label>
+<label>SOL per token account<input id="rent" type="number" min="0" step="any" required value="0.000754475"></label>
+</div>
+</section>
+</form>
+<details open><summary>How to interpret these scenarios</summary>
+<ul>
+<li><strong>Ethereum.</strong> The <a href="ethereum-hourly-gas.html">project's hourly gas history</a> spans Nov 25 to Dec 24, 2026 UTC. Each of 696 starting hours uses one gas price for both operations. With a wait, submit at the first hour when gas including processing is at most half the maintenance revenue, or at the deadline. Rare spikes can dominate costs. The <a href="ethereum-circle-usdc-gas.csv">operation sample</a> and <a href="../GAS2.md#ethereum-usdc-gas-costs-for-a-three-way-circle-payout">simulation</a> support a planning allowance of 800,000 gas for consolidation and a three-way batch together.</li>
+<li><strong>Avalanche.</strong> Gas units use the Ethereum model as a proxy. In <a href="https://build.avax.network/docs/rpcs/c-chain/eth/eth_feeHistory">Avalanche fee history</a> for blocks 104481584–104482607 on Dec 30, 2026, the median of each block’s base fee plus its median tip was 22.164 nAVAX. Try 39.57 for the 95th percentile of those block estimates. This is an 18-minute network sample. A Circle batch may pay a different price or use different units.</li>
+<li><strong>Solana USDC.</strong> Model four separate transfers using <a href="https://developers.circle.com/wallets/gas-fees">Circle's example fee</a>. Two fresh 165-byte token accounts are required. The <a href="https://solana.com/docs/rpc/http/getminimumbalanceforrentexemption">mainnet rent query</a> returned 754,475 lamports per account on Dec 30. Allow extra deposits for any recipient accounts funded by 1F91D. <a href="https://developers.circle.com/wallets/gas-station/solana-ata-sponsorship">ATA sponsorship requires access</a>. Confirm pricing and recovery separately.</li>
+<li><strong>Shared inputs.</strong> Assume 1 USDC = $1 and two active wallets at <a href="https://www.circle.com/wallets">Circle’s first paid tier</a>. Initial USD prices are CoinGecko closes for Dec 29, 2026 for <a href="https://www.coingecko.com/en/coins/ethereum/historical_data">ETH</a>, <a href="https://www.coingecko.com/en/coins/avalanche/historical_data">AVAX</a> and <a href="https://www.coingecko.com/en/coins/solana/historical_data">SOL</a>. Calculations run locally with no live updates.</li>
+</ul></details>
+<script>
+const hourly = [0.14,0.18,0.067,0.057,0.071,0.049,0.048,0.079,0.091,0.079,0.09,0.108,0.193,0.217,0.629,0.902,0.725,0.556,0.304,0.204,0.189,0.085,0.057,0.052,0.11,0.06,0.055,0.048,0.046,0.046,0.051,0.053,0.051,0.066,0.048,0.05,0.095,0.149,0.108,0.275,0.22,0.269,0.192,0.082,0.06,0.051,0.048,0.044,0.045,0.081,0.095,0.052,0.076,0.181,0.223,0.227,0.221,0.123,0.059,0.051,0.911,0.465,0.749,1.44,0.861,0.291,0.21,0.111,0.084,0.047,0.048,0.044,0.044,0.047,0.044,0.051,0.061,0.064,0.049,0.054,0.047,0.047,0.05,0.05,0.049,0.049,0.049,0.047,0.048,0.045,0.045,0.043,0.042,0.043,0.042,0.045,0.043,0.042,0.064,0.085,0.086,0.089,0.047,0.045,0.06,0.043,0.06,0.046,0.05,0.083,0.065,0.082,0.115,0.071,0.08,0.063,0.04,0.053,0.044,0.063,0.047,0.07,0.046,0.044,0.042,0.157,0.152,0.198,0.201,0.195,0.197,0.2,0.188,0.181,0.6,0.534,0.764,0.25,0.299,0.169,0.156,0.146,0.195,0.089,0.076,0.044,0.258,0.086,0.103,0.047,0.046,0.061,0.058,0.137,0.112,0.164,0.16,0.259,0.388,0.483,0.57,0.215,0.203,0.122,0.083,0.063,0.07,0.061,0.048,0.282,0.197,0.058,0.047,0.042,0.044,0.055,0.083,0.05,0.065,0.146,0.067,0.1,0.254,0.308,0.199,0.32,0.27,0.392,0.124,0.075,0.063,0.071,0.07,0.068,0.102,0.058,0.063,0.318,1.38,0.547,0.432,5.91,24.1,3.98,14.3,8.98,5.8,4.66,5.44,1.62,1.58,0.992,1.61,0.966,0.357,0.258,0.161,0.147,0.113,0.334,0.12,0.119,0.242,0.456,0.659,0.296,0.337,0.199,0.392,0.41,0.543,0.672,0.985,0.512,1.87,2.34,3.57,1.5,18.1,193,24.5,26.6,11.8,3.54,1.21,0.673,0.437,0.399,0.486,0.572,1.74,1.24,7.48,51.4,6.68,2.91,2.27,1.93,0.868,0.479,0.771,0.301,0.257,0.219,0.132,0.262,0.151,0.191,0.132,0.124,0.108,0.109,0.133,0.994,0.175,0.186,0.396,0.722,0.285,0.326,0.379,0.257,0.148,0.122,0.232,0.105,0.11,0.113,0.099,0.107,0.124,0.209,0.11,0.117,0.127,0.115,0.175,0.232,0.171,0.183,0.227,0.235,0.755,1.28,0.917,0.316,0.22,0.175,0.183,0.173,0.174,0.17,0.174,0.253,0.166,0.183,0.175,0.178,0.175,0.185,0.182,0.181,0.177,0.266,0.255,0.206,0.455,0.42,0.891,0.238,0.297,0.292,0.184,0.188,0.136,0.12,0.103,0.242,0.144,0.084,0.07,0.091,0.064,0.16,0.119,0.091,0.116,0.107,0.249,0.612,2.32,15.3,8.06,1.38,0.484,0.72,0.434,0.255,0.158,0.137,0.085,0.164,0.109,0.104,0.103,0.064,0.059,0.06,0.09,0.139,0.067,0.066,0.074,0.14,0.242,0.835,1.38,0.309,0.181,0.127,0.085,0.063,0.067,0.072,0.073,0.124,0.065,0.088,0.053,0.044,0.058,0.063,0.056,0.057,0.099,0.073,0.072,0.112,0.389,0.796,1.44,0.209,0.202,0.105,0.065,0.069,0.085,0.059,0.057,0.057,0.056,0.059,0.055,0.056,0.052,0.058,0.056,0.056,0.06,0.059,0.059,0.066,0.071,0.069,0.063,0.064,0.065,0.065,0.059,0.062,0.057,0.057,0.078,0.078,0.055,0.056,0.057,0.071,0.061,0.059,0.053,0.055,0.065,0.208,0.654,0.975,1.06,1.03,1.2,1.19,0.128,0.064,0.078,0.061,0.061,0.084,0.086,0.079,0.091,0.064,0.052,0.046,0.048,0.046,0.051,0.055,0.064,0.099,0.08,0.121,0.234,0.265,0.339,0.26,0.319,0.214,0.223,0.297,0.804,0.756,0.14,0.143,0.074,0.061,0.098,0.069,0.114,0.129,0.16,0.14,0.195,0.13,0.42,0.805,1.51,0.812,0.796,0.257,0.309,0.187,0.146,0.132,0.096,0.113,0.104,0.063,0.158,0.08,0.072,0.051,0.071,0.093,0.093,0.206,0.124,0.085,0.095,0.127,0.414,0.816,1.49,0.618,0.332,0.251,0.174,0.108,0.104,0.072,0.112,0.14,0.106,0.126,0.108,0.11,0.074,0.074,0.062,0.06,0.154,0.188,0.142,0.151,0.272,0.997,0.442,0.445,0.264,0.241,0.171,0.139,0.118,0.137,0.092,0.05,0.085,0.053,0.046,0.051,0.047,0.054,0.098,0.099,0.097,0.092,0.094,0.183,0.37,0.548,0.423,0.343,0.162,0.603,0.119,0.08,0.153,0.085,0.116,0.108,0.069,0.062,0.068,0.062,0.072,0.082,0.082,0.056,0.049,0.051,0.049,0.123,0.141,0.092,0.115,0.108,0.121,0.058,0.062,0.06,0.062,0.049,0.052,0.044,0.05,0.057,0.059,0.049,0.06,0.064,0.081,0.07,0.066,0.067,0.067,0.095,0.111,0.084,0.075,0.072,0.064,0.088,0.073,0.058,0.073,0.053,0.053,0.064,0.06,0.056,0.056,0.052,0.055,0.058,0.106,0.185,0.145,0.149,0.161,0.209,0.402,0.387,0.26,0.341,0.173,0.138,0.181,0.116,0.106,0.063,0.07,0.066,0.082,0.087,0.081,0.103,0.099,0.074,0.156,0.184,0.201,0.174,0.2,0.293,0.362,0.351,0.332,0.241,0.173,0.134,0.24,0.379,0.714,0.165,0.098,0.096,0.07,0.065,0.06,0.07,0.117,0.098,0.102,0.12,0.09,0.086,0.376,0.199,0.39,0.524,0.345,0.191,0.197,0.173,0.132,0.136,0.146,0.086,0.087,0.073,0.068,0.073,0.071,0.081,0.075,0.082,0.109,0.11,0.1,0.118,0.107,0.174,0.285,0.617,0.54,0.183,0.178,0.112,0.158,0.087,0.087,0.068];
+const el=id=>document.getElementById(id);
+const read=id=>Number(el(id).value);
+const money=n=>(n<0?'−':'')+'$'+Math.abs(n).toFixed(3);
+function replay(share,prices,limit){
+  let sum=0,loss=0,worst=0;
+  const n=prices.length-24;
+  for(let start=0;start<n;start++){
+    let t=start;
+    while(t<start+limit && prices[t]>share*.03)t++;
+    const fee=prices[t];
+    sum+=fee;
+    if(fee+2*read('wallet')+read('other')>share*.06)loss++;
+    worst=Math.max(worst,fee);
+  }
+  return {mean:sum/n,loss,worst};
+}
+function balance(x){return '<td class="'+(x<0?'bad':'good')+'">'+money(x)+'</td>'}
+function update(){
+  const valid=el('controls').checkValidity();
+  el('error').hidden=valid;
+  el('result').hidden=!valid;
+  if(!valid){el('summary').textContent='';return}
+  const s=read('share'), wait=read('wait'), common=read('wallet')*2+read('other');
+  const eth=hourly.map(g=>g*read('eth')*read('egas')*1e-9*1.05);
+  const now=replay(s,eth,0), later=replay(s,eth,wait);
+  const av=read('avax')*read('agas')*read('aprice')*1e-9*1.05;
+  const sf=4*read('fee')*read('sol')*1.05, rent=(2+read('extra'))*read('rent')*read('sol');
+  el('summary').textContent=(2*s)+' USDC pool · '+money(s*.06)+' maintenance revenue';
+  el('delayTitle').textContent='ETH ≤ '+wait+' h';
+  el('outcomes').innerHTML=[['Ethereum · immediate',now.mean,0],['Ethereum · ≤ '+wait+' h',later.mean,0],['Avalanche · proxy',av,0],['Solana · USDC',sf,rent]].map(([name,g,d])=>
+    '<tr><th>'+name+'</th><td>'+money(g)+'</td><td>'+money(d)+'</td><td>'+money(common)+'</td>'+balance(s*.06-g-d-common)+'</tr>').join('');
+  el('ladder').innerHTML=[5,10,20,50,100].map(v=>{
+    const net=v*.06-common;
+    return '<tr class="'+(s===v?'active':'')+'"><th>$'+v+'</th><td>'+money(v*.06)+'</td>'+[now.mean,replay(v,eth,wait).mean,av,sf+rent].map(c=>balance(net-c)).join('')+'</tr>';
+  }).join('');
+  el('risk').textContent='At $'+s+' per seat, '+now.loss+' of 696 Ethereum starts lost money when submitted immediately and '+later.loss+' lost money with the selected wait. The highest gas charge with that wait was '+money(later.worst)+'.';
+}
+el('controls').addEventListener('input',update);
+el('controls').addEventListener('reset',()=>setTimeout(update,0));
+update();
+</script>
+</body>
+</html>

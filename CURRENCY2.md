@@ -908,3 +908,273 @@ Each identifier has a distinct responsibility.
 I would also explicitly add a `caip19` field to `assets`, as previously discussed.
 
 **The existing architecture documents have yet to incorporate these two additional fields.** The SQL above illustrates the proposed schema. The numbered Go migrations in [section 10](#10-go-migrations-and-stable-seed-ids) define how to create and populate it.
+
+## 12. Open Asset Registration and Automatic Mapping to Circle and CoinGecko
+
+**The person registering an asset should only need to provide the network and the token's contract address.** Our platform should be responsible for discovering and verifying all other identifiers.
+
+The common identifier connecting Circle and CoinGecko is the underlying blockchain network and token address.
+
+There is, however, an important difference between how Circle and CoinGecko expose their identifiers.
+
+### 12.1. Who provides each identifier?
+
+| Information | Provided by |
+|---|---|
+| Network identifier | Platform operator through migrations |
+| Circle blockchain identifier | Platform operator through migrations |
+| CoinGecko platform identifier | Platform operator through migrations |
+| Token contract address | User or automated discovery worker |
+| Asset name | Blockchain |
+| Asset symbol | Blockchain |
+| Asset decimals | Blockchain |
+| Internal asset UUID | Our database |
+| Circle token UUID | Circle, where available |
+| CoinGecko coin ID | CoinGecko API |
+| Technical approval | Our verification workers |
+| Economic eligibility | Our admission workers |
+
+We have already discussed seeding network mappings through migrations in [section 10.5](#105-what-should-be-seeded-through-migrations).
+
+Individual tokens can then be discovered dynamically.
+
+### 12.2. How would a user register an asset?
+
+Suppose someone wants to register USDC on Base.
+
+Our [existing API specification](./ARCHITECTURE4.md#L818) already defines the following endpoint.
+
+```http
+POST /assets/discover
+```
+
+The signed request would contain these asset details.
+
+```json
+{
+  "network": "eip155:8453",
+  "token_address": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+}
+```
+
+The user doesn't need to know anything about Circle, CoinGecko, token decimals or our internal identifiers.
+
+We return `202 Accepted` with a discovery ID while background workers process the request.
+
+### 12.3. Resolve the network
+
+Because we previously registered Base, we already have the following information.
+
+| Property | Value |
+|---|---|
+| Internal network identifier | `eip155:8453` |
+| Network family | `evm` |
+| Circle blockchain identifier | `BASE` |
+| CoinGecko platform identifier | `base` |
+| Native currency | ETH |
+
+We retrieve these values from `networks`, `provider_networks` and `coingecko_networks`.
+
+### 12.4. Resolve the asset through the blockchain
+
+Our verification worker queries the token contract through the network's RPC provider.
+
+For an ERC-20 token, it retrieves the following information.
+
+- `name()`
+- `symbol()`
+- `decimals()`
+- `totalSupply()`
+- Deployed contract bytecode
+- Proxy implementation, where applicable
+
+For our example, we obtain the following information.
+
+| Property | Value |
+|---|---|
+| Name | USD Coin |
+| Symbol | USDC |
+| Decimals | 6 |
+| Standard | ERC-20 |
+
+We can now create a disabled record in `assets`, assigning our own UUID once the identity and precision have been verified.
+
+### 12.5. Resolve the CoinGecko identifier
+
+CoinGecko makes this relatively straightforward.
+
+We can use its [Coin Data by Token Address API](https://docs.coingecko.com/reference/coins-contract-address).
+
+```http
+GET /coins/base/contract/0x833589fcd6edb6e08f4c7c32d4f71b54bda02913
+```
+
+Alternatively, and preferably for bulk discovery, we can periodically retrieve its [complete active currency catalog](https://docs.coingecko.com/reference/coins-list).
+
+```http
+GET /coins/list?include_platform=true
+```
+
+CoinGecko provides a mapping similar to the following, abbreviated from its [published USDC example](https://www.coingecko.com/learn/arc-chain-price-market-data-api-guide).
+
+```json
+{
+  "id": "usd-coin",
+  "symbol": "usdc",
+  "name": "USDC",
+  "platforms": {
+    "ethereum": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    "base": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+  }
+}
+```
+
+We match the platform and contract address and store the result in `coingecko_assets`.
+
+| Column | Value |
+|---|---|
+| `asset_id` | Our asset UUID |
+| `coin_id` | `usd-coin` |
+| `listing_status` | `listed` |
+| `mapping_version` | `1` |
+
+This process can be fully automated for unambiguous catalog matches.
+
+### 12.6. Resolve the Circle identifier
+
+This is where things get interesting.
+
+Circle publishes a [token ID reference](https://developers.circle.com/wallets/tokens) for native currencies, USDC and EURC.
+
+For our example, Circle provides the following information.
+
+| Property | Value |
+|---|---|
+| Blockchain | `BASE` |
+| Token ID | `aa7bb533-aeb8-535c-bd65-354aed91ea3d` |
+| Token address | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` |
+
+However, I couldn't find a documented Circle Wallets endpoint that accepts an arbitrary blockchain and contract address and returns its token UUID directly.
+
+Circle documents obtaining other token IDs through wallet balances and transaction responses.
+
+#### Do we actually need the Circle token UUID?
+
+**We don't necessarily need it to initiate a transfer.**
+
+Circle's [Create a transfer transaction API](https://developers.circle.com/api-reference/wallets/developer-controlled-wallets/create-developer-transaction-transfer) supports two ways of specifying the token.
+
+**Option A — Circle token UUID**
+
+```json
+{
+  "tokenId": "aa7bb533-aeb8-535c-bd65-354aed91ea3d"
+}
+```
+
+**Option B — Blockchain and token address**
+
+```json
+{
+  "blockchain": "BASE",
+  "tokenAddress": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+}
+```
+
+These are alternative token identification fields within a transfer request.
+
+This means we can potentially support arbitrary ERC-20 assets without knowing their Circle UUID in advance, subject to verifying Circle's capabilities for the particular token and payment route.
+
+When Circle subsequently returns token information through its [wallet balance API](https://developers.circle.com/api-reference/wallets/developer-controlled-wallets/list-wallet-balance), we can verify the network, address and decimals and retain its UUID.
+
+### 12.7. A small adjustment to our existing schema
+
+Our [`provider_assets`](./ARCHITECTURE4.md#L1701) table already makes `provider_token_id` nullable.
+
+```sql
+provider_token_id text,
+```
+
+This is convenient for open asset registration.
+
+However, our [current immutability trigger](./ARCHITECTURE4.md#L1771) prevents us from updating that field after insertion.
+
+I would modify the trigger to permit a verified, one-time assignment.
+
+| Previous value | New value | Allowed |
+|---|---|:---:|
+| `NULL` | Verified Circle UUID | Yes |
+| Existing UUID | Different UUID | No |
+| Existing UUID | `NULL` | No |
+
+A conflicting identifier should trigger investigation.
+
+We should also verify that every required Circle operation works without a token UUID before enabling such a route. Any operation that requires an unavailable UUID would keep that route disabled.
+
+### 12.8. Complete registration workflow
+
+```text
+User submits network and token address
+                  │
+                  ▼
+         asset_discoveries
+                  │
+                  ▼
+      Resolve registered network
+                  │
+                  ▼
+      Verify blockchain identity
+                  │
+                  ▼
+         Create asset UUID
+                  │
+          ┌───────┴────────┐
+          ▼                ▼
+   Circle adapter     CoinGecko API
+          │                │
+          ▼                ▼
+   provider_assets   coingecko_assets
+          │                │
+          └───────┬────────┘
+                  ▼
+       Technical verification
+                  │
+                  ▼
+        Economic assessment
+                  │
+                  ▼
+       Approval where required
+                  │
+                  ▼
+      Publish eligible amounts
+```
+
+A failed or ambiguous check leaves the asset unavailable for new agreements. An unlisted asset can remain registered for observation under our current listing policy.
+
+### 12.9. Do we even need users to register assets?
+
+We could support both approaches simultaneously.
+
+| Discovery method | Mechanism |
+|---|---|
+| Automatic discovery | Periodically retrieve CoinGecko's active catalog and identify tokens deployed on supported networks |
+| User-initiated discovery | Accept a signed network and token address |
+| Operator-initiated discovery | Register specific assets through administrative tooling |
+| Provider discovery | Identify previously unknown assets through verified provider responses |
+
+All four methods should ultimately use the same verification and admission process.
+
+Our existing [ARCHITECTURE4.md](./ARCHITECTURE4.md#L228) already anticipates automated catalog discovery alongside signed user requests.
+
+### 12.10. My recommendation
+
+I would adopt the following division of responsibility.
+
+- **Networks** — Registered through SQL migrations with verified external provider mappings.
+- **Native currencies** — Registered alongside their respective networks.
+- **Contract-based currencies** — Discovered dynamically through CoinGecko and open user registration.
+- **Circle token UUIDs** — Optional provider metadata wherever the required APIs support address-based operation.
+- **CoinGecko coin IDs** — Automatically resolved through the platform and token address.
+- **Technical and economic approval** — Independently enforced by our platform.
+
+**Open asset registration should require no knowledge of our external service providers.** Anyone should be able to propose an asset using its network and on-chain address, while our platform retains responsibility for establishing its identity, compatibility and economic eligibility.

@@ -10,9 +10,9 @@ Each service should be an independent Go package with its own in-memory cache, e
 
 | Service | Cache key | Source on cache miss or expiration | Suggested cache lifetime |
 |---|---|---|---|
-| Price | Asset | PostgreSQL | 5 minutes |
-| Liquidity | Asset pair, network and amount | 0x Swap API | 1 minute |
-| Gas | Asset, payment route and operation | PostgreSQL transaction history | 15 minutes |
+| Price | `asset_id` | PostgreSQL | 5 minutes |
+| Liquidity | `sell_asset_id`, `buy_asset_id`, `sell_units` | [0x Swap API](#10-0x-swap-api-defaults-and-the-liquidity-cache-key) | 15 minutes |
+| Gas | [`asset_id`](#8-gas-cost-history-across-route-policy-changes) | PostgreSQL transaction history | 15 minutes |
 
 These are initial, configurable cache lifetimes.
 
@@ -189,7 +189,7 @@ I would also preserve our existing architectural guarantee that once a round sta
 
 ## 7. Revised cache keys for price, liquidity and gas services
 
-Yes, the `assets` table already includes `network_id`, and you're right that my original table was inconsistent.
+All three services use network-specific asset IDs. The same convention applies to price, liquidity and gas.
 
 ### 1. Does an asset already identify its network?
 
@@ -300,11 +300,173 @@ I would simplify the original table as follows.
 | Service | Cache key | Source on cache miss or expiration | Suggested cache lifetime |
 |---|---|---|---|
 | Price | `asset_id` | PostgreSQL | 5 minutes |
-| Liquidity | `sell_asset_id`, `buy_asset_id`, `amount`, swap context | 0x Swap API | 1 minute |
-| Gas | `route_policy_id` | PostgreSQL transaction history | 15 minutes |
+| Liquidity | `sell_asset_id`, `buy_asset_id`, `sell_units` | [0x Swap API](#10-0x-swap-api-defaults-and-the-liquidity-cache-key) | 15 minutes |
+| Gas | `asset_id` | PostgreSQL transaction history | 15 minutes |
 
-Since `route_policy_id` already identifies the asset, network and payment configuration, it is sufficient for retrieving statistics grouped by route.
+The gas service exposes `GetGas(assetID)` and resolves the active payment route internally. Each asset has one cache entry. The service checks that the cached statistics apply to the selected route before returning them.
 
-We could still expose a simple `GetGas(assetID)` method that internally resolves the active payment route.
+## 8. Gas cost history across route policy changes
 
-This keeps the interfaces simple while ensuring that we don't accidentally combine historical transaction costs from incompatible payment configurations.
+**Use `asset_id` as the gas cache key.** Changing a business eligibility rule should preserve access to comparable transaction history.
+
+### Why filtering by route policy loses useful observations
+
+The [route policy schema](ARCHITECTURE4.md#market-evidence-and-route-policy) makes the recoverability threshold immutable. Changing it creates a new policy. Consider two successive policies for the same asset.
+
+| Parameter | Policy 1 | Policy 2 |
+|---|---|---|
+| Asset | Ethereum USDC | Ethereum USDC |
+| Provider | Circle | Circle |
+| Account type | Smart contract account | Smart contract account |
+| Gas funding | Sponsored | Sponsored |
+| Payout batching | Enabled | Enabled |
+| Minimum recoverability | 99% | 98% |
+| Completed rounds under this policy | 1,000 | 0 |
+
+PostgreSQL retains all 1,000 rounds. A query restricted to the new `route_policy_id` would return none of them. Both policies execute payments the same way, so the service can draw its usual sample from the earlier rounds. The admission service still needs to reassess eligibility at 98%.
+
+### Which transactions are comparable?
+
+| Parameter | How it affects the historical sample |
+|---|---|
+| Asset and network | Match `asset_id`, which already determines the network. |
+| Wallet provider and account type | Match the provider and wallet configuration used for execution. |
+| Gas funding mode | Separate modes when they change execution or which costs the platform pays. |
+| Settlement method and payout batching | Separate different transaction sequences, such as three individual payouts and one combined payout. |
+| Minimum recoverability, contribution floor and policy version | A change to these fields alone leaves the payment history usable. |
+| Treasury target currency | Estimate conversion expenses separately from settlement gas. |
+
+The existing `provider_asset_id` links an asset to a provider, network and account type. It helps identify comparable transactions. The round's pinned policy supplies the funding mode and payout batching settings.
+
+In Go, the cache can store these details with the statistics under a single asset ID.
+
+```go
+type GasCacheEntry struct {
+    ProviderAssetID  uuid.UUID
+    FundingMode      FundingMode
+    SettlementMethod SettlementMethod
+    PayoutBatch      bool
+    Statistics       GasStatistics
+    ExpiresAt        time.Time
+}
+
+type GasCache map[AssetID]GasCacheEntry
+```
+
+### How to refresh the cache
+
+1. Look up the entry by `asset_id`. Store the execution settings used to calculate the statistics alongside the value. Reuse a fresh entry only when those settings match the selected route.
+2. On a miss, expiry or incompatible change, select rounds for the asset. Join each round to its own policy using `r.route_policy_id = rp.id`, including disabled and superseded policies. Compare the execution settings identified above.
+3. Apply the sample limit **after** filtering for compatibility. Use up to the latest 100 comparable rounds within 30 days, keep payouts and refunds separate, and record sample counts. Use the estimation fallback in [section 5](#5-gas-service) when history is insufficient.
+4. Replace the entry for `asset_id` only if the execution settings still match when the refresh completes. A change to recoverability alone leaves the cached gas statistics valid.
+
+If several routes become active for one asset, the service can keep separate statistics for each execution configuration within that asset's entry.
+
+## 9. Swap context for liquidity checks
+
+**Swap context** means the additional request settings that can change the proceeds, available routes or validity of a liquidity check for the same asset pair and amount. It is shorthand for the settings we send to the exchange. The service can derive them from its configuration and the request.
+
+For example, two requests to sell 100 XYZ for USDC may allow 0.5% and 1% slippage respectively. Even if both return the same expected proceeds, their minimum proceeds can differ. Reusing the second response for the first request could give the admission service the wrong minimum.
+
+| Setting | Why it matters |
+|---|---|
+| Provider, account and request type | Keep indicative `/price` results separate from firm `/quote` responses. |
+| Taker and recipient, when supplied | The taker is the wallet selling the asset. Balance and allowance checks concern that wallet. The recipient identifies who receives the proceeds. |
+| Slippage tolerance | Changes how much the output can fall below the expected amount. |
+| Fees and permitted liquidity sources | Can change the net proceeds and which trading routes the provider considers. |
+
+The [0x indicative price reference](https://docs.0x.org/api-reference/evm-ap-is/swap/allowanceholder-getprice) describes these request parameters. The [exchange cache rules](ARCHITECTURE4.md#cache-and-recheck-rules) describe when evidence can be reused.
+
+For a dedicated indicative price cache with fixed settings, use **`(sell_asset_id, buy_asset_id, sell_units)`**. Express `sell_units` in the input asset's smallest units. Include settings that vary between requests in the key. Invalidate affected entries when a fixed setting changes.
+
+Minimum recoverability is an admission rule. If the threshold changes from 99% to 98% and the exchange request stays identical, the admission service can evaluate the new threshold against the same unexpired proceeds.
+
+## 10. 0x Swap API defaults and the liquidity cache key
+
+Yes. I think we can simplify the liquidity service considerably. The 0x Swap API supports exactly the kind of minimal request you're describing.
+
+There is one consideration regarding the default slippage tolerance.
+
+### 1. Which parameters do we need to specify?
+
+According to the [0x Swap API documentation](https://docs.0x.org/api-reference/evm-ap-is/swap/allowanceholder-getprice), I would recommend the following for our indicative liquidity checks.
+
+| Parameter | Required | Our approach |
+|---|---|---|
+| `chainId` | Yes | Derive from asset |
+| `sellToken` | Yes | Derive from sell asset |
+| `buyToken` | Yes | Derive from buy asset |
+| `sellAmount` | Yes, for our use case | Specify transaction amount |
+| `taker` | No | Omit |
+| `recipient` | No | Omit |
+| `slippagePpm` | No | Initially omit |
+| `swapFeeRecipient` | No | Omit |
+| `swapFeePpm` | No | Omit |
+| `swapFeeToken` | No | Omit |
+| `includedSources` | No | Omit |
+| `excludedSources` | No | Omit |
+| `gasPrice` | No | Omit |
+
+This leaves us with just four request parameters.
+
+```http
+GET /swap/allowance-holder/price
+    ?chainId=1
+    &sellToken=0x...
+    &buyToken=0x...
+    &sellAmount=100000000
+```
+
+Omitting our own trading fee parameters still allows 0x to charge applicable provider fees, which we should account for in the response.
+
+### 2. Taker and recipient
+
+Your understanding is correct for actual treasury exchanges.
+
+| | Liquidity check | Treasury exchange |
+|---|---|---|
+| Endpoint | `/price` | `/quote` |
+| Taker | Omitted | Treasury wallet |
+| Recipient | Omitted | Treasury wallet by default |
+| Transaction execution | No | Yes, after validation |
+
+For liquidity checks, omitting the taker is particularly useful because we may be evaluating a currency that our treasury has never held.
+
+For actual exchanges, [0x requires the taker](https://docs.0x.org/api-reference/evm-ap-is/swap/allowanceholder-getquote) and defaults the recipient to the taker. We would also need to handle the transaction origin appropriately for smart contract wallets.
+
+We should retain the separate executable maintenance-fee quote check defined in our architecture.
+
+### 3. One consideration regarding slippage
+
+The [default 0x slippage tolerance](https://docs.0x.org/api-reference/evm-ap-is/swap/allowanceholder-getprice) is **1%**.
+
+This is significant because our current minimum recoverability requirement is **99%**.
+
+Consider the following illustrative example.
+
+| Metric | Value |
+|---|---:|
+| Reference value | $100.00 |
+| Expected swap proceeds | $99.80 |
+| Slippage tolerance | 1% |
+| Minimum swap proceeds | $98.802 |
+| Recoverability using minimum proceeds | 98.802% |
+| Eligible | No |
+
+Even a relatively liquid asset could fail our recoverability requirement because the slippage allowance consumes the entire permissible difference.
+
+I would start with the provider default as you suggest and measure how frequently this happens. We can subsequently assess whether to adjust slippage tolerance or recoverability.
+
+### 4. Recommended cache keys
+
+With that approach, I would remove swap context from our initial cache key entirely.
+
+| Service | Cache key | Cache lifetime |
+|---|---|---|
+| Price | `asset_id` | 5 minutes |
+| Liquidity | `sell_asset_id`, `buy_asset_id`, `sell_units` | 15 minutes |
+| Gas | `asset_id` | 15 minutes |
+
+The liquidity cache would exclusively store indicative prices. Executable quotes would remain separate and subject to their own validation and expiration requirements.
+
+**I would adopt this simpler design.** We can introduce additional cache dimensions when we actually have a requirement for varying those parameters between requests.
