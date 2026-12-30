@@ -19,7 +19,7 @@ Two contributors each propose a project, endorse the other project and agree to 
 | Gas and working capital | [7. Funding network costs](#7-funding-network-costs) | [Sponsorship](#circle-gas-station) · [Reservations](#reserve-before-spending) · [Direct funding](#direct-funding) · [Bitcoin fees](#bitcoin-miner-fees) |
 | A client or verifier | [8. Signed API](#8-signed-api) | [Envelope](#one-signed-command-format) · [Permissions](#public-status-and-restricted-reads) · [Fields](#signed-mutation-fields) · [Terms](#frozen-round-terms) · [Routes](#browse-join-and-review) |
 | A command handler or worker | [9. Transactions and recovery](#9-transactions-and-recovery) | [Locks](#one-command-one-result) · [Promotion](#creating-a-round-and-opening-collection) · [Races](#which-request-wins) · [Retries](#durable-provider-operations) · [Future broadcasts](#application-broadcasts) |
-| Funds in a round | [10. Deposits and settlement](#10-deposits-and-settlement) | [Adapters](#network-and-provider-adapters) · [BTC settlement](#bitcoin-settlement) · [Finality](#collection-windows-and-finality) · [Refunds](#deposit-attribution-and-refunds) · [Payouts](#award-settlement) |
+| Funds in a round | [10. Deposits and settlement](#10-deposits-and-settlement) | [Adapters](#network-and-provider-adapters) · [BTC settlement](#bitcoin-settlement) · [Finality](#collection-windows-and-finality) · [Refunds](#deposit-attribution-and-refunds) · [Payouts](#award-settlement) · [Circle batches](#circle-payout-batch) |
 | Earned inventory | [11. Treasury](#11-treasury) | [Reservations and execution](#conversion-worker) · [Recovery](#conversion-recovery) |
 | Provider limits and earnings | [12. Operations and reporting](#12-operations-and-reporting) | [Usage](#count-every-attempt) · [Billing](#expenses-and-reconciliation) · [Margin](#financial-reports) · [Incidents](#incident-response) |
 | Storage or migrations | [13. PostgreSQL schema](#13-postgresql-schema) | [Indexes](#access-patterns-and-indexes) · [Financial guards](#guard-the-financial-transitions) · [Installation](#install-the-schema) |
@@ -42,16 +42,17 @@ Alice or sponsor ── 5 USDC ──► seat 1 wallet A
 Bob or sponsor   ── 5 USDC ──► seat 2 wallet B
 
 Two qualifying deposits and a signed decision
-    B ── 5 USDC ──► A   confirm consolidation first
-                    A ── 9.50 USDC ──► winning proposal's award address
-                    A ── 0.30 USDC ──► maintenance treasury
-                    A ── 0.20 USDC ──► judge's frozen payment destination
+    1. B ── 5 USDC ──► A   wait for finality
+    2. A executes one batch
+       ├── 9.50 USDC ──► winning proposal's award address
+       ├── 0.30 USDC ──► maintenance treasury
+       └── 0.20 USDC ──► judge's frozen payment destination
 
 Only B funded by the cutoff, after both scans are complete
     B ── 5 USDC ──► seat 2 refund address    no fees or consolidation
 ```
 
-Funders pay to send their deposits. The platform pays the outgoing costs on this Base route. Gas sponsorship and third-party funding of a contribution are independent. This sponsored USDC route needs funded billing and can run without a standing ETH wallet or exchange calls. Other routes can require both operating funds and exchange support. It still needs pricing, transfer checks and reserves. A confirmed award counts toward [proposal progress](#proposal-progress) even if a fee is pending. Completion requires all three payouts. A completed round never waits for a treasury sale.
+Funders pay to send their deposits. The platform pays the outgoing costs on this Base route. Gas sponsorship and third-party funding of a contribution are independent. This sponsored USDC route needs funded billing and can run without a standing ETH wallet or exchange calls. Other routes can require both operating funds and exchange support. It still needs pricing, transfer checks and reserves. On this [batched route](#circle-payout-batch), all three payouts confirm together. Only the 9.50 USDC award counts toward [proposal progress](#proposal-progress). A completed round never waits for a treasury sale.
 
 ### Boundaries and ownership
 
@@ -142,7 +143,7 @@ Keep these decisions explicit for each deployment. An example cost or deadline i
 | --- | --- |
 | Deployment | Database and environment identity, signing deployment, enabled verifiers, canonical encodings, time source, API and webhook credentials, role grants and redaction |
 | Network and asset | Chain or genesis ID, finality and collection window, independently checked RPC history, issuer and address, decimals, token program where needed, output limits, USDC reference, valuation mode and local treasury destination |
-| Payment route | Execution mode (`managed` at launch), provider account, wallet type, token mapping, priority, settlement method, sponsorship policy, direct funding source or Bitcoin deduction policy, limit scopes, first-use and refund estimates, maximum operation cost and recovery procedure |
+| Payment route | Execution mode (`managed` at launch), provider account, wallet type, token mapping, priority, settlement method, payout batching, sponsorship policy, direct funding source or Bitcoin deduction policy, limit scopes, first-use and refund estimates, maximum operation cost and recovery procedure |
 | Bitcoin | BitGo enterprise and coin, private Express endpoint, signing and recovery references, permitted scripts, depth, block window, satoshi limits, award and refund miner fee caps, batching capability and outpoint reservations |
 | Market policy | Listing policy, mapping revision, permitted price sources, freshness and peg limits, effective floor, recoverability and slippage, cost margin, assessment expiry, provider budgets and account reset times |
 | Agreement | Template version, judge criteria, dispute and refund terms, partial project funding, timers, judge subscription offers by exact asset |
@@ -643,9 +644,9 @@ Prefer sponsored execution on tested routes. Keep the network's native fee curre
 
 For sponsored EVM transfers, create two developer-controlled SCAs using `POST /v1/w3s/developer/wallets`. Use the environment-specific chain code, for example `BASE-SEPOLIA` or `BASE`, `accountType=SCA` and independent durable requests. If batching creation is later supported, preserve recovery and unambiguous seat assignment for each wallet. An ordinary externally owned EVM account (EOA) does not qualify for this route. The ERC-4337 path uses a bundler and a paymaster. Verify actual sponsorship for the specific account, policy and operation. Validate Solana and Aptos EOA sponsorship independently. On a [directly funded](#direct-funding) managed route the platform supplies gas and Circle still submits the transfer. Budget direct funding separately for any future signing-only route.
 
-* Enable and test the per-network sponsorship policy and funded billing method. Verify testnet defaults and mainnet activation separately. Configure daily value, daily operations, blocked addresses and per-operation limits. For eligible requests use the ordinary transfer API. No separate sponsorship call appears in the business flow.
-* Use `POST /v1/w3s/transactions/transfer/estimateFee` before commitment and refresh execution estimates before `POST /v1/w3s/developer/transactions/transfer`. Enforce an application cap even on the first outgoing transfer, where the provider cap may not apply. Model deployment on B's consolidation and A's first payout, or on the funded wallet's refund. Measure fresh and subsequent operations separately. Include rollup data costs as applicable.
-* Start with a provisional gas scenario of $0.05 for four sponsored outgoing transfers on Base. Replace it with measured estimates before launch. Account for sponsorship processing (planning rate 5% on network fees), applicable taxes and wallet charges separately. An estimate for an already deployed account cannot establish the cost of a new pair. Keep fiat working capital through billing and a recovery procedure for sponsorship suspension.
+* Enable and test the per-network sponsorship policy and funded billing method. Verify testnet defaults and mainnet activation separately. Configure daily value, daily operations, blocked addresses and per-operation limits. Use ordinary transfers for consolidation, refunds and individually submitted payouts. Use contract execution for a [Circle payout batch](#circle-payout-batch). Verify sponsorship and limits for both request types. No separate sponsorship call appears in the business flow.
+* For individual transfers use `POST /v1/w3s/transactions/transfer/estimateFee` before commitment and refresh before `POST /v1/w3s/developer/transactions/transfer`. For a batch, [estimate contract execution](https://developers.circle.com/api-reference/wallets/developer-controlled-wallets/create-transaction-estimate-fee) with the complete call list. Simulate both possible winners before collection. Refresh the estimate for the winning plan after consolidation. Enforce an application cap even on the first outgoing transfer, where the provider cap may not apply. Model deployment on B's consolidation and A's first payout, or on the funded wallet's refund. Measure fresh and subsequent operations separately. Include rollup data costs as applicable.
+* The provisional $0.05 Base scenario assumes four separate sponsored operations. Measure consolidation and the full three-call batch independently before enabling batching. Never infer a gas discount from the operation count. Account for sponsorship processing (planning rate 5% on network fees), applicable taxes and wallet charges separately. An estimate for an already deployed account cannot establish the cost of a new pair. Keep fiat working capital through billing and a recovery procedure for sponsorship suspension.
 
 ### Reserve before spending
 
@@ -654,9 +655,9 @@ Estimate successful-round costs across the entire lifecycle. Include two wallet 
 For each spend or volume limit track capacity in its own currency or count. At promotion reserve setup and the larger of the success and single-refund branches. Include headroom for retries, provider limits and price spikes. Branches are mutually exclusive. A single deposit earns zero. Seed required operating reserves before admitting the first round. For Bitcoin reserve provider and service capacity. Check miner fee feasibility separately against the signed amounts. No BTC operating balance or fee top-up is required for these spends.
 
 ```text
+payout_cost = cost of the full batch or sum of the three separate payout costs
 remaining_required = unavoidable_remaining_setup
-                   + max(consolidation + award + maintenance + judge,
-                         refund_from_A, refund_from_B)
+                   + max(consolidation + payout_cost, refund_from_A, refund_from_B)
                    + retry_and_safety_allowance
 available = limit − consumed − outstanding_reservations
 ```
@@ -671,7 +672,7 @@ For account networks without sponsorship use a tested `direct` route. Configure 
 
 Fund the required wallets with measured native gas or rent as needed. Persist each setup, top-up and recovery operation before dispatch with stable ID, amount, network, asset, source, destination, provider reference, round, state and evidence. Link it from `round_events.details`. Use the [same recovery rules](#durable-provider-operations) as payouts. Account for the cost of provisioning itself. Recognize internal transfers before deposit matching, particularly when principal and gas share an asset. Recover or separately account for residual balances on retirement. Never sweep unclassified funds.
 
-With account transfers there are two payer-initiated deposits and four platform transfers on success, before any extra gas provisioning. Consolidating into the first wallet adds one platform transfer to the three payouts. It avoids creating a third wallet and keeps a single verifiable payment per recipient role. A full refund needs one outgoing transfer. Bitcoin uses the two-step [consolidation and payout](#bitcoin-settlement) at launch.
+With account transfers there are two payer-initiated deposits and four platform transfers on success, before any extra gas provisioning. A Circle payout batch reduces the four platform submissions to two, one consolidation and one batch. Each payout still has its own transfer evidence. A full refund needs one outgoing transfer. Bitcoin uses the two-step [consolidation and payout](#bitcoin-settlement) at launch.
 
 ### Bitcoin miner fees
 
@@ -1195,7 +1196,7 @@ Use [admissible routes](#market-evidence-and-route-policy) for discovery, admiss
 SELECT provider_asset_id, provider_id, network_id, family, adapter,
        provider_identifier, account_type, provider_token_id, verification_id, execution_mode, execution_profile,
        route_policy_id, assessment_id, assessment_expiry, funding_mode,
-       settlement_method, supports_fee_sponsorship, supports_joint_spend, supports_refund_batch
+       settlement_method, circle_payout_batch, supports_fee_sponsorship, supports_joint_spend, supports_refund_batch
 FROM admissible_routes
 WHERE asset_id = $1 AND share_units = $2::asset_amount
 ORDER BY priority, provider_asset_id;
@@ -1203,7 +1204,7 @@ ORDER BY priority, provider_asset_id;
 
 Lower priority numbers win. In order, check each candidate against locally registered adapter capabilities, independent wallets, supported settlement methods, token semantics, fee policy, refunds under the signed terms and finality evidence. Require managed execution at launch. Never fall back to signing-only execution on a provider outage. The view requires wallet creation plus a complete transfer, broadcast, balance, monitoring and recovery path. A managed route uses the provider lifecycle. After [explicit activation](#enabling-a-signing-only-network), an application route combines a verified signer with a tested network adapter. A signer alone cannot qualify. Acceleration, cancellation and typed signing are optional. A new route stays disabled until verified. The view is a shortlist. The service must check the full versioned policy, sponsorship limits, treasury readiness and capacity. Do not perform a remote health check while holding database locks.
 
-Pin the first eligible mapping with its execution mode and network adapter profile, immutable route policy including funding mode and method, promotion assessment and current verification ID on the round. The final check may use refreshed evidence under that same pinned policy. A superseded policy blocks advancement before collection. Insert the same mapping for both wallet jobs before any external call. The round trigger rechecks the policy and assessment. The wallet trigger takes shared locks on the underlying route. If a concurrent change invalidates it, roll back and repeat selection in a fresh transaction. With no usable route, keep the review open until its deadline and return retryable `503 PAYMENT_ROUTE_UNAVAILABLE` without committing the second endorsement or a receipt for that transient failure. A priority change can affect the next selection without rerouting the one underway.
+Pin the first eligible mapping with its execution mode and network adapter profile, immutable route policy including funding mode, settlement method and payout batching, promotion assessment and current verification ID on the round. The final check may use refreshed evidence under that same pinned policy. A superseded policy blocks advancement before collection. Insert the same mapping for both wallet jobs before any external call. The round trigger rechecks the policy and assessment. The wallet trigger takes shared locks on the underlying route. If a concurrent change invalidates it, roll back and repeat selection in a fresh transaction. With no usable route, keep the review open until its deadline and return retryable `503 PAYMENT_ROUTE_UNAVAILABLE` without committing the second endorsement or a receipt for that transient failure. A priority change can affect the next selection without rerouting the one underway.
 
 **Switching providers.** Suppose Ethereum USDC rounds 501–503 use Circle. Enable and test a second mapping, then change priority or disable the old route for admissions. Round 504 can use Fireblocks. Rounds 501–503 continue to load their original mapping by ID, including both external wallet references, even for refunds, reconciliation and post-retirement monitoring. Bypass the eligibility view for those lookups. Keep the account, credentials and adapter available. If the old provider is unreachable, pause affected work and reconcile. A new provider may lack signing access to an existing wallet. Never switch a pinned wallet or resend an uncertain payment via a fallback.
 
@@ -1345,9 +1346,39 @@ The provider must demonstrate explicit input control, exact separate outputs and
 
 **Consolidate for an award.** When the signed method requires consolidation, the decision transaction creates one `consolidate` submission from seat 2 and queues the three logical payouts against seat 1. In `SETTLING` move one share on account networks or `S − C` on Bitcoin from wallet 2 into wallet 1, independent of which contributor won. Leave any unexpected balance for reconciliation. Check the actual source wallet, destination, token accounts, asset, exact amount and finality. For BTC verify the spend consumes the accepted deposit outpoint of wallet 2. Save the finalized transfer once as consolidation evidence. Exclude it from deposits, fees, judge statistics and proposal progress. Keep payouts blocked while the result is uncertain. Reconcile the same submission after a crash. A failed consolidation leaves the obligation on hold.
 
-**Pay and confirm.** Before payout verify the original seat 1 deposit and confirmed consolidation, or both reserved deposits for `joint_spend`. Check the applicable fee policy. For managed EVM, Solana and Aptos, submit 95% to the winner, 3% to maintenance and 2% to the judge separately through Circle. For BTC use the [three role outputs](#bitcoin-settlement) in one transaction with the miner fees deducted solely from maintenance. A joint spend is the only award submission for its round. Hosted judging sends both fees to the same treasury in distinct transfers or outputs. Preserve a separate finalized movement for each. Verify the wallet spend before confirming any output. Record all three Bitcoin confirmations atomically. An account network can confirm an award while a fee is pending. Reconcile paid and in-flight amounts against the original pool before each subsequent operation. Retry only the unresolved operation.
+**Pay and confirm.** Verify the original seat 1 deposit and finalized consolidation, or both reserved deposits for `joint_spend`. The signed split allocates 95% to the winner, 3% to maintenance and 2% to the judge. The pinned route determines how to send those amounts. Even when a hosted judge and maintenance share a treasury address, preserve two distinct fee movements.
+
+| Route | Dispatch and confirmation |
+| --- | --- |
+| Verified Circle ERC-20 route with `circle_payout_batch` enabled | Send the [three transfers together](#circle-payout-batch) from seat 1. Verify and record them together. |
+| Other account routes, including EOAs, Solana and Aptos | Submit each transfer separately. Reconcile paid and in-flight amounts before each send. Retry only the unresolved operation. A confirmed award counts toward progress while a fee is pending. |
+| Bitcoin | Verify the [three distinct outputs](#bitcoin-settlement) in one transaction and record them together. Deduct miner fees solely from maintenance. A joint spend is the only award submission for its round. |
+
+Set `COMPLETED` only after all three payouts confirm.
 
 **Pause and retire.** If the judge misses the deadline, the chain stalls or evidence conflicts, preserve the phase and follow the signed dispute policy. Never switch judges or start a refund while an award may be in flight. Retire both wallets on a terminal outcome. Never reuse a retired wallet or address. Continue monitoring all addresses, including any recovered after cancellation.
+
+### Circle payout batch
+
+Use [Circle batch operations](https://developers.circle.com/wallets/batch-operations) for the final payout of **one round** on a verified managed EVM route. Seat 2 (B) first sends its share to seat 1 (A). Once that transfer is final, A sends the award and both fees in one atomic transaction. If any call reverts, all three transfers roll back. Only A needs batch support. A single-seat refund remains one direct transfer from the funded wallet.
+
+**Select before collection.** Enable `route_policies.circle_payout_batch` only for a tested Circle SCA and ERC-20 contract. Set `circle_payout_batch` to `true` in `asset_verifications.results` only after testing every approved share through the actual batch path. Require failed transfers to revert. An [ERC-20 that returns `false`](https://eips.ethereum.org/EIPS/eip-20#methods) without reverting could leave some recipients unpaid even when the wallet call succeeds. Reject that route. Keep existing policies on separate transfers when upgrading.
+
+**Build from the decision.** Commit one `award_and_fees` submission against wallet A and three `payouts` rows. The isolated signer derives exactly these calls from the frozen recipients and integer amounts. Each tuple names the pinned token contract, sends zero native value and carries ABI-encoded `transfer(address,uint256)` data. The [Base example](#a-round-in-numbers) uses six-decimal USDC.
+
+```text
+A.executeBatch([
+    (USDC, 0, transfer(winner,      9500000)),
+    (USDC, 0, transfer(maintenance,  300000)),
+    (USDC, 0, transfer(judge,        200000))
+])
+```
+
+**Submit once.** Call [`POST /v1/w3s/developer/transactions/contractExecution`](https://developers.circle.com/api-reference/wallets/developer-controlled-wallets/create-developer-transaction-contract-execution) with A's Circle `walletId`, A's own address as `contractAddress`, `abiFunctionSignature = executeBatch((address,uint256,bytes)[])` and the tuple array as the sole ABI argument. Use the submission UUID as `refId` and the initial `idempotencyKey`. Persist Circle references and the user operation hash when available.
+
+**Reconcile as a unit.** Verify this user operation succeeded within the finalized transaction. Match three distinct [ERC-20 logs](#network-specific-rules) by contract, sender A, recipient and amount. Check the full pool debit and aggregate credits per address. In one database transaction mark the submission verified, link each payout to its own log index under the shared transaction hash and complete the round. Count the award once toward progress and each actual gas charge once.
+
+**Recover.** A revert leaves the consolidated pool in A. On an ambiguous response, mark the submission `unknown` and reconcile the [original operation](#durable-provider-operations). Reuse the same idempotency key for retries of that request. Hold conflicting or incomplete evidence. Never repeat consolidation or switch to individual sends. Only after proving the previous attempt cannot pay anyone may the worker record a new attempt and key under the same submission and retry the full batch.
 
 [Contents](#contents)
 
@@ -1530,7 +1561,7 @@ Compute proposal progress and judge statistics from their views initially. Measu
 
 ### Network and provider registry
 
-Use UUIDs for joins. Select timing (`time`, `position` or `depth`) and spending (`account` or `utxo`) from the immutable family definition. An account chain uses separate role transfers. A UTXO chain uses outpoints and can batch final outputs, with joint spending available only through a verified capable route. Adapters supply the chain-specific proof. Introduce a new versioned strategy for a chain that cannot use these semantics.
+Use UUIDs for joins. Select timing (`time`, `position` or `depth`) and spending (`account` or `utxo`) from the immutable family definition. Account chains keep a distinct transfer for each role, including when a [Circle payout batch](#circle-payout-batch) groups them in one transaction. A UTXO chain uses outpoints and can batch final outputs, with joint spending available only through a verified capable route. Adapters supply the chain-specific proof. Introduce a new versioned strategy for a chain that cannot use these semantics.
 
 Expose the immutable `networks.identifier` in messages and APIs. Each testnet has its own identifier, network row, tokens and provider mappings. Keys such as `solana:mainnet`, `aptos:mainnet` and `bitcoin:mainnet` are internal identifiers. Pin the actual chain ID or genesis fingerprint in the adapter settings and check it on every connection. The family is repeated only where composite keys let PostgreSQL check network-specific invariants. The application validates registered chain IDs, canonical addresses, decimals and supported program versions before activation.
 
@@ -2158,6 +2189,7 @@ CREATE TABLE route_policies (
     policy_version integer NOT NULL CHECK (policy_version > 0),
     funding_mode text NOT NULL CHECK (funding_mode IN ('sponsored','direct','deduct')),
     settlement_method text NOT NULL CHECK (settlement_method IN ('consolidate','joint_spend')),
+    circle_payout_batch boolean NOT NULL DEFAULT false,
     floor_usdc exact_value NOT NULL CHECK (floor_usdc > 0),
     recoverability_bps integer NOT NULL CHECK (recoverability_bps BETWEEN 1 AND 10000),
     config_ref signed_text NOT NULL,
@@ -2245,7 +2277,7 @@ CREATE FUNCTION valid_leg(qid uuid, src uuid, dst uuid, amount_in numeric,
 $$;
 
 CREATE VIEW priced_routes AS
-SELECT v.*, rp.id AS route_policy_id, rp.funding_mode, rp.settlement_method,
+SELECT v.*, rp.id AS route_policy_id, rp.funding_mode, rp.settlement_method, rp.circle_payout_batch,
        rp.floor_usdc, rp.recoverability_bps, tp.reference_asset_id, tp.target_asset_id, tp.valuation_mode,
        a.decimals AS input_decimals, u.decimals AS reference_decimals,
        b.decimals AS target_decimals, adm.minimum_units, adm.maximum_units, adm.fee_recipient,
@@ -2268,6 +2300,10 @@ JOIN current_prices pu ON pu.asset_id = u.id
 JOIN current_prices pb ON pb.asset_id = b.id
 JOIN asset_verifications av ON av.id = v.verification_id
 WHERE (rp.funding_mode IN ('direct','deduct') OR v.supports_fee_sponsorship)
+  AND (NOT rp.circle_payout_batch OR (
+       v.adapter = 'circle' AND v.execution_mode = 'managed' AND v.account_type = 'SCA'
+       AND v.family = 'evm' AND a.asset_type = 'erc20'
+       AND av.results @> '{"circle_payout_batch": true}'::jsonb))
   AND ((v.family = 'bitcoin') = (rp.funding_mode = 'deduct'))
   AND (rp.settlement_method = 'consolidate' OR (v.spend_model = 'utxo' AND v.supports_joint_spend))
   AND (v.execution_mode = 'managed' OR rp.funding_mode = 'direct')
@@ -3588,6 +3624,7 @@ BEGIN
     IF TG_OP = 'INSERT' THEN
         IF NEW.state <> 'ready' OR NOT EXISTS (
             SELECT 1 FROM outcomes o JOIN rounds r ON r.id = o.round_id
+            JOIN route_policies rp ON rp.id = r.route_policy_id
             JOIN round_wallets rw ON rw.round_id = o.round_id AND rw.wallet_id = NEW.wallet_id
             JOIN wallet_provisioning w ON w.wallet_id = rw.wallet_id
             JOIN network_families nf ON nf.family = w.family
@@ -3602,8 +3639,9 @@ BEGIN
                 OR (o.kind = 'award' AND (
                     (NEW.purpose = 'consolidate' AND rw.seat = 2)
                     OR (rw.seat = 1 AND (
-                        (nf.spend_model = 'utxo' AND NEW.purpose = 'award_and_fees')
-                        OR (nf.spend_model = 'account' AND NEW.purpose IN
+                        ((nf.spend_model = 'utxo' OR rp.circle_payout_batch)
+                         AND NEW.purpose = 'award_and_fees')
+                        OR (nf.spend_model = 'account' AND NOT rp.circle_payout_batch AND NEW.purpose IN
                             ('award','maintenance_fee','judge_fee')))))))
         ) THEN RAISE EXCEPTION 'invalid submission purpose or source wallet'; END IF;
         RETURN NEW;
@@ -3719,9 +3757,9 @@ CREATE TABLE payouts (
 
 Keep `payouts.amount_units` equal to the signed **gross** allocation, including one share for a refund. Link the verified **net** transfer only after checking its deduction. The award and judge payment never have a deduction. On account networks every gross amount equals its net amount. Use `payout_amounts` for receipts and reporting.
 
-A submission is a retryable instruction. For the default award path, `consolidate` is a separate operation with one finalized internal transfer and no payout row. Select it first. Exclude dependent work from the due queue until verification. A refund has one submission and no consolidation. A batch shares a physical transaction across two such submissions. A joint award names wallet 1 in `wallet_id` and wallet 2 in `secondary_wallet_id`. The latter is null for all other submissions.
+A submission is a retryable instruction. For the default award path, `consolidate` is a separate operation with one finalized internal transfer and no payout row. Select it first. Exclude dependent work from the due queue until verification. A refund has one submission and no consolidation. A Bitcoin refund batch shares a physical transaction across two such submissions. A joint award names wallet 1 in `wallet_id` and wallet 2 in `secondary_wallet_id`. The latter is null for all other submissions.
 
-Each Bitcoin `award_and_fees` submission has three payouts with distinct finalized output indexes. Account networks, including the future NEAR adapter, use separate `award`, `maintenance_fee` and `judge_fee` submissions. Even for a hosted judge, keep the two transfers distinct. For SPL, verify each destination ATA against the signed owner, mint and program. Dispatch only the complete, committed set. Never edit a verified submission.
+An `award_and_fees` submission links three payouts to distinct Bitcoin output indexes or [Circle payout batch](#circle-payout-batch) log indexes. Other account routes use separate `award`, `maintenance_fee` and `judge_fee` submissions. Even for a hosted judge, keep the two transfers distinct. For SPL, verify each destination ATA against the signed owner, mint and program. Dispatch only the complete, committed set. Never edit a verified submission.
 
 ```sql
 CREATE FUNCTION check_payout() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -3739,6 +3777,7 @@ BEGIN
         FROM rounds r
         JOIN ruleset_amounts s ON s.id = r.ruleset_id
         JOIN round_terms t ON t.round_id = r.id
+        JOIN route_policies rp ON rp.id = r.route_policy_id
         JOIN payment_submissions b ON b.round_id = r.id AND b.id = NEW.submission_id
         JOIN wallet_provisioning w ON w.wallet_id = b.wallet_id
         JOIN network_families nf ON nf.family = w.family
@@ -3746,7 +3785,7 @@ BEGIN
         LEFT JOIN finalized_transfers f ON f.id = NEW.transfer_id
         WHERE r.id = NEW.round_id
           AND b.purpose = CASE WHEN NEW.kind = 'refund' THEN 'refund'
-                               WHEN nf.spend_model = 'utxo' THEN 'award_and_fees'
+                               WHEN nf.spend_model = 'utxo' OR rp.circle_payout_batch THEN 'award_and_fees'
                                ELSE NEW.kind END
           AND NEW.recipient = CASE NEW.kind
               WHEN 'maintenance_fee' THEN s.fee_recipient
@@ -3788,6 +3827,21 @@ CREATE TRIGGER valid_payout BEFORE INSERT OR UPDATE ON payouts
     FOR EACH ROW EXECUTE FUNCTION check_payout();
 CREATE TRIGGER retain_payout BEFORE DELETE ON payouts
     FOR EACH ROW EXECUTE FUNCTION reject_history_edit();
+
+-- Link all three movements in the same commit that verifies the grouped spend.
+CREATE FUNCTION check_grouped_payouts() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF (SELECT count(*) FROM payouts p
+        WHERE p.round_id = NEW.round_id AND p.submission_id = NEW.id
+          AND p.state = 'confirmed') <> 3 THEN
+        RAISE EXCEPTION 'incomplete award and fees';
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER complete_grouped_payouts AFTER UPDATE ON payment_submissions
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    WHEN (NEW.purpose = 'award_and_fees' AND NEW.state = 'verified')
+    EXECUTE FUNCTION check_grouped_payouts();
 
 CREATE VIEW payout_amounts AS
 SELECT p.id AS payout_id, p.round_id, p.submission_id, p.kind, p.state,
@@ -4707,7 +4761,9 @@ Run the race cases with two independent connections against the same database. P
 | Two BTC outputs in one transaction | Credit each correct seat once by `vout`. Reject a repeated output, wrong destination, insufficient confirmations or height at `end_position`. |
 | One deposit and a lagging scanner | No refund until both scans cover the cutoff. An on-time second payment that finalizes late still funds the round. |
 | One funded seat at cutoff | Test both seats separately, including a sponsor. Return one full share on account networks or the share minus the allocated BTC miner fee to the signed destination. No consolidation, maintenance, judge fee or award. |
-| Two EVM payers at 5 USDC each, judge fee delayed | One 5,000,000-unit consolidation, then one 9,500,000-unit award, 300,000-unit maintenance fee and 200,000-unit judge fee. Progress increases once. Completion waits for all three confirmations. |
+| Base USDC batch, either winner | Finalize 5 USDC from B to A first. Require one submission from A with three transfers of 9,500,000, 300,000 and 200,000 units. Verify distinct indexes even for a hosted judge, one progress credit and no duplicate charge. |
+| Batch failure and recovery | Revert the last call. Verify no payout and no second consolidation. Crash after acceptance and replay callbacks. Reject mixed submission modes, a partial commit, duplicate logs, the wrong token and a successful outer transaction with a failed user operation. |
+| Separate EVM transfers, 5 USDC per seat, judge fee delayed | One 5,000,000-unit consolidation, then one 9,500,000-unit award, 300,000-unit maintenance fee and 200,000-unit judge fee. Progress increases once. Completion waits for all three confirmations. |
 | BTC success | For two 500,000 sat deposits, confirm 499,500 from wallet 2, then spend this and wallet 1’s deposit. Verify 950,000 to either winner, 28,500 to maintenance and 20,000 to the judge. Check 500 and 1,000 in miner fees, net treasury inventory and net revenue with no second expense. Reject change, extra inputs, wrong deductions, merged outputs, incomplete verification and double spending. |
 | BTC single refund | For either seat spend only its accepted 500,000 sat outpoint. At 600 sats pay 499,400. Reject the gross output, a double deduction, a provider surcharge or charging an estimate. Verify zero platform revenue and zero platform miner expense. |
 | BTC refund batch | Require two authorized refunds. Disable pairing on the launch mapping. On a capable fixture test equal and unequal shares, 900 sats split 450/450 and 901 split 451/450. Reverse the first member, then retry without changing that order. Reject missing permission, extra inputs, partial confirmation, an incorrect fee split, a second receipt or a second send. |
