@@ -1,0 +1,7 @@
+outcome,ethereum_state_block,recipients_with_zero_prior_usdc,fund_a_gas,fund_b_gas,consolidate_gas,winner_gas,maintenance_gas,judge_gas,refund_gas,total_gas_used,usd_at_0.259_gwei_and_1531.60_usd_per_eth,target_usd,historical_starts,mean_usd_if_immediate,mean_usd_with_24h_limit,sent_without_delay,sent_at_deadline,above_target,above_0.30_usd_revenue,max_usd_with_24h_limit
+successful_round,26735888,0,21000,21000,40348,45148,45148,40348,,212992,0.084491,0.15,696,0.280784,0.051634,600,0,0,0,0.148756
+successful_round,26735888,1,21000,21000,40348,62248,45148,40348,,230092,0.091274,0.15,696,0.303326,0.054243,593,0,0,0,0.149069
+successful_round,26735888,2,21000,21000,40348,62248,45148,57448,,247192,0.098057,0.15,696,0.325869,0.092132,586,9,8,6,19.460002
+successful_round,26735888,3,21000,21000,40348,62248,62248,57448,,264292,0.104841,0.15,696,0.348412,0.101730,576,10,9,8,20.806187
+single_refund,26735888,0,21000,,,,,,40348,61348,0.024336,0.10,696,0.080874,0.020214,653,0,0,,0.099598
+single_refund,26735888,1,21000,,,,,,57448,78448,0.031119,0.10,696,0.103417,0.022331,638,0,0,,0.098043
