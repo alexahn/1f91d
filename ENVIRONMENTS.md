@@ -468,3 +468,143 @@ This would simplify several aspects of our architecture.
 - Allow development and production to exercise the same sponsorship workflow.
 
 I would retain the operating wallet and exchange provider abstractions for networks and providers that require them.
+
+---
+
+# CoinGecko and 0x API Keys for Local Development and Swap Testing
+
+**Both CoinGecko and 0x provide free API keys that we can use for local development.** Neither provides a dedicated sandbox comparable to Circle's testnet environment for our intended use.
+
+| Feature | CoinGecko | 0x | Circle |
+|---|---|---|---|
+| Free API access | ✅ | ✅ | ✅ |
+| Dedicated development plan | Demo | Standard (free) | Testnet |
+| Real market data | ✅ | ✅ | — |
+| Base Sepolia support for our use case | ❌ | ❌ | ✅ |
+| Local development | ✅ | ✅ | ✅ |
+| Requires real funds for API queries | No | No | No |
+
+## 1. CoinGecko
+
+CoinGecko offers a free **Demo API** plan.
+
+| Feature | Demo plan |
+|---|---|
+| Monthly cost | $0 |
+| Monthly API credits | 10,000 |
+| Rate limit | 100 requests/minute |
+| API keys | 1 |
+| Data freshness | Starting at 60 seconds |
+| Market data | Real |
+
+[CoinGecko pricing](https://www.coingecko.com/en/api/pricing) · [Demo API authentication](https://docs.coingecko.com/demo/reference/authentication)
+
+The Demo and Pro APIs use different endpoints and authentication headers.
+
+| | Development | Production |
+|---|---|---|
+| Base URL | `https://api.coingecko.com/api/v3` | `https://pro-api.coingecko.com/api/v3` |
+| Authentication | `x-cg-demo-api-key` | `x-cg-pro-api-key` |
+
+We could test a real price lookup locally.
+
+```bash
+curl "https://api.coingecko.com/api/v3/simple/price?ids=ethereum,usd-coin&vs_currencies=usd" \
+  -H "x-cg-demo-api-key: $COINGECKO_API_KEY"
+```
+
+This returns actual market prices, which is ideal for testing our pricing service.
+
+## 2. 0x
+
+0x provides a free Standard plan with approximately five requests per second. We can create separate API keys for development and production through its dashboard.
+
+[0x API key creation](https://docs.0x.org/docs/introduction/quickstart/getting-started) · [Rate limits](https://docs.0x.org/docs/developer-resources/rate-limits)
+
+Both environments would communicate with the same API.
+
+```text
+https://api.0x.org
+```
+
+We could test the following operations locally.
+
+| Endpoint | Requires real funds to query |
+|---|---|
+| `GET /swap/allowance-holder/price` | No |
+| `GET /swap/allowance-holder/quote` | No |
+| `GET /gasless/price` | No |
+| `GET /gasless/quote` | No |
+| `POST /gasless/submit` | Yes, for a real trade |
+
+An executable quote may report insufficient balances or allowances for an unfunded wallet.
+
+One important limitation is that [0x's supported network matrix](https://docs.0x.org/docs/introduction/supported-chains) includes Base mainnet but does not list Base Sepolia.
+
+Additionally, [0x warns](https://0x.org/pricing) that consistently requesting quotes without executing trades can result in usage restrictions.
+
+## 3. How would we test actual swaps?
+
+This is where our existing Anvil architecture becomes particularly useful.
+
+We can fork Base mainnet locally, giving us access to deployed token contracts, exchange contracts and liquidity pools at the forked block.
+
+```text
+CoinGecko Demo API
+        │
+        ▼
+  Real market prices
+        │
+        ▼
+   Local Go application
+        │
+        ├── 0x API
+        │      └── Real exchange quotes
+        │
+        └── Anvil
+               └── Local swap execution
+```
+
+We could request real swap instructions from 0x and execute compatible transactions against our local fork without spending real currency.
+
+[Anvil documentation](https://www.getfoundry.sh/anvil/index.html)
+
+The Gasless API requires different testing because 0x broadcasts the transaction itself. We would mock its submission and settlement responses during local development and reserve a controlled mainnet test for final integration verification.
+
+## 4. Recommended environment configuration
+
+I would maintain our existing two-environment architecture.
+
+| Component | Development | Production |
+|---|---|---|
+| Circle | Testnet | Mainnet |
+| CoinGecko | Demo API | Pro API |
+| 0x | Separate free API key | Production API key |
+| Wallet integration | Base Sepolia | Base |
+| Exchange execution | Anvil | Mainnet |
+| Gasless submission | Mock | Live |
+| Automated tests | Fixtures | — |
+
+Our development configuration could look like this.
+
+```dotenv
+APP_ENV=development
+NETWORK_ENV=testnet
+
+CIRCLE_API_KEY=...
+
+COINGECKO_API_KEY=...
+COINGECKO_API_URL=https://api.coingecko.com/api/v3
+
+ZEROX_API_KEY=...
+ZEROX_API_URL=https://api.0x.org
+
+ANVIL_RPC_URL=http://127.0.0.1:8545
+
+ALLOW_MAINNET_BROADCAST=false
+ALLOW_GASLESS_SUBMISSION=false
+```
+
+The application should enforce those restrictions independently of API credentials and keep production signing credentials unavailable to development.
+
+**We should be able to develop and test nearly the entire application without spending real currency or purchasing API subscriptions.** The remaining exception is final verification of production transaction broadcasting, sponsorship and third-party swap execution.
