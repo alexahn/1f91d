@@ -428,3 +428,191 @@ Use [Circle's outbound notifications](https://developers.circle.com/api-referenc
 | Additional networks | Verify the account type, sponsorship, destination setup, fee estimates, USDC contract and treasury execution independently. Enable only the routes that pass. |
 
 Keep separate controls for new admissions and treasury conversions. Disabling either must leave monitoring, reconciliation, awards and refunds operational.
+
+---
+
+# Using the 0x Gasless API for Treasury Swaps
+
+The **[0x Gasless API](https://docs.0x.org/evm/gasless-api/guides/understanding-gasless-api)** allows us to exchange ERC-20 tokens without holding the network's native gas currency. 0x executes the transaction on our behalf and recovers the gas expense from the trade itself.
+
+This is particularly interesting for our treasury architecture because it could eliminate our dependency on Circle Gas Station for swaps.
+
+## 1. How does it work?
+
+Suppose our treasury contains:
+
+| Currency | Balance |
+|---|---:|
+| XYZ | 100 |
+| USDC | 0 |
+| ETH | 0 |
+
+We want to exchange our 100 XYZ for USDC on Base.
+
+```text
+Treasury Wallet
+    100 XYZ
+       │
+       ▼
+Request gasless quote from 0x
+       │
+       ▼
+Sign exchange authorization using Circle
+       │
+       ▼
+Submit signed authorization to 0x
+       │
+       ▼
+0x executes transaction
+       │
+       ├── Pays ETH gas
+       ├── Recovers gas expense from trade
+       ├── Collects exchange fee
+       └── Delivers USDC to treasury
+```
+
+Our treasury never needs to acquire ETH for the swap itself.
+
+## 2. How much does it cost?
+
+According to [0x's published pricing](https://0x.org/pricing), its standard Gasless API charges:
+
+- **0.15% of the exchange value**
+- **The gas expense of executing the transaction**
+
+For example, assuming 100 XYZ is worth $100 and ignoring liquidity-related costs:
+
+| Item | Value |
+|---|---:|
+| XYZ being exchanged | $100.00 |
+| 0x transaction fee | −$0.15 |
+| Hypothetical gas expense | −$0.02 |
+| **USDC received** | **$99.83** |
+
+The gas expense is incorporated into the trade.
+
+## 3. How does this compare with Circle Gas Station?
+
+| Feature | Circle Gas Station | 0x Gasless API |
+|---|---|---|
+| Ordinary token transfers | Yes | No |
+| Round payouts | Yes | No |
+| Currency swaps | Requires compatible contract execution | Yes |
+| Pays gas upfront | Circle | 0x |
+| Gas reimbursement | Platform billing | Trade proceeds |
+| Service fee | 5% of gas | 0.15% of trade value |
+| Requires SCA on EVM | Yes | No |
+| Supports conventional EOAs | No | Yes |
+| Requires native currency for eligible swaps | No | No |
+
+These services can complement each other.
+
+## 4. What would the API integration look like?
+
+0x provides four relevant endpoints.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /gasless/price` | Obtain indicative pricing |
+| `GET /gasless/quote` | Obtain an executable quote |
+| `POST /gasless/submit` | Submit signed exchange instructions |
+| `GET /gasless/status/{tradeHash}` | Monitor execution |
+
+The most interesting difference from the regular Swap API is that **0x broadcasts the blockchain transaction**.
+
+Our application would use Circle's existing [typed data signing API](https://developers.circle.com/wallets/signing-apis) to sign the EIP-712 authorization returned by 0x.
+
+We would then send that signature to 0x through its [submission endpoint](https://docs.0x.org/api-reference/evm-ap-is/gasless/submit).
+
+## 5. Does it support every ERC-20 token?
+
+There is an important distinction between **gasless approvals** and **gasless swaps**.
+
+### Gasless approvals
+
+Some ERC-20 tokens implement an extension called `permit`, which allows a wallet owner to authorize spending through a signature.
+
+These tokens can potentially complete both approval and exchange without the treasury holding ETH.
+
+### Gasless swaps
+
+0x supports gasless sales of non-native tokens generally, subject to liquidity, compatibility and provider restrictions.
+
+However, tokens without compatible permit functionality require an ordinary on-chain approval before the gasless swap can occur.
+
+| Currency | Gasless approval | Gasless swap |
+|---|:---:|:---:|
+| Compatible USDC deployment | ✅ | ✅ |
+| WETH without permit | ❌ | ✅ |
+| Custom ERC-20 with compatible permit | ✅ | ✅ |
+| Custom ERC-20 without permit | ❌ | ✅ |
+| Native ETH | N/A | ❌ |
+
+For tokens without permit support, we would still need a way to fund the approval transaction when an adequate allowance is unavailable.
+
+[0x Gasless API token compatibility documentation](https://docs.0x.org/evm/gasless-api/guides/understanding-gasless-api)
+
+## 6. Which of our networks does it support?
+
+According to the [0x supported chains matrix](https://docs.0x.org/docs/introduction/supported-chains), all nine of our explicitly named EVM networks support the Gasless API.
+
+| Network | 0x Gasless API |
+|---|:---:|
+| Ethereum | ✅ |
+| Polygon | ✅ |
+| Base | ✅ |
+| Avalanche | ✅ |
+| Optimism | ✅ |
+| Monad | ✅ |
+| Unichain | ✅ |
+| Arbitrum | ✅ |
+| Arc | ✅ |
+| Solana | ❌ |
+| Aptos | ❌ |
+| NEAR | ❌ |
+
+Solana has separate swap and sponsorship infrastructure.
+
+## 7. What does this mean for 1F91D?
+
+We could potentially use the following architecture.
+
+```text
+Round Wallets (Circle SCAs)
+         │
+         │ Circle Gas Station
+         ▼
+    Settlement
+         │
+         ├── Winner
+         ├── Judge
+         └── Treasury Wallet
+                  │
+                  │ Accumulate maintenance fees
+                  ▼
+             0x Gasless API
+                  │
+                  ▼
+                 USDC
+```
+
+This would allow us to separate settlement gas sponsorship from exchange gas sponsorship.
+
+There are two remaining considerations.
+
+- Circle SCAs must be deployed before they can sign typed data, and compatible contract-signature handling must be verified with 0x.
+- Tokens without gasless approval support still require an independently funded or sponsored approval.
+
+## 8. My recommendation
+
+I would investigate both exchange execution strategies.
+
+| Strategy | Execution | Gas funding |
+|---|---|---|
+| A | 0x Swap API + Circle contract execution | Circle Gas Station |
+| B | 0x Gasless API + Circle typed data signing | Deducted from trade |
+| C | 0x Swap API + conventional treasury wallet | Native gas reserves |
+
+Strategy B is particularly attractive because exchange expenses are recovered directly from earned maintenance fees.
+
+However, **I would retain strategy C as a fallback** until we have verified the other two integrations. Maintaining a native gas reserve in one persistent treasury wallet per network is a comparatively manageable operational responsibility.

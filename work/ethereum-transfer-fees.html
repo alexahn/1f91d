@@ -1,0 +1,114 @@
+<div id="eth-stablecoin-fees">
+  <h3>Ethereum mainnet · 1,000 tokens per transfer</h3>
+  <section class="viz-controls">
+    <label class="form-label">Gas price
+      <select class="form-select" id="fee-mode">
+        <option value="estimate">Same rate for both tokens</option>
+        <option value="receipt">Original transaction rates</option>
+      </select>
+    </label>
+    <label class="form-label">ETH price (USD)
+      <input class="form-control" id="fee-usd" type="number" min="0" step="any" value="1531.60" inputmode="decimal" required>
+    </label>
+  </section>
+  <div id="fee-estimate">
+    <section class="viz-controls">
+      <label class="form-label">Base fee (Gwei)
+        <input class="form-control" type="number" id="fee-base" min="0" step="any" value="0.109" inputmode="decimal" required>
+      </label>
+      <label class="form-label">Priority fee (Gwei)
+        <input class="form-control" type="number" id="fee-tip" min="0" step="any" value="0.15" inputmode="decimal" required>
+      </label>
+    </section>
+  </div>
+  <div role="alert" class="text-small text-destructive" id="fee-err" hidden>Enter a positive ETH price and nonnegative fees.</div>
+  <div aria-live="polite">
+    <table class="table tabular-nums">
+      <thead>
+        <tr>
+          <th scope="col">Token<br><span class="text-muted text-small">Gas used</span></th>
+          <th scope="col" class="text-end">Gas price<br><span class="text-muted text-small">Gwei with tip</span></th>
+          <th scope="col" class="text-end"><span id="fee-heading">Estimated fee</span><br><span class="text-muted text-small">USD and ETH</span></th>
+        </tr>
+      </thead>
+      <tbody id="fee-rows"></tbody>
+    </table>
+  </div>
+</div>
+<style>
+  #eth-stablecoin-fees {display:grid;gap:12px;min-width:0}
+  #eth-stablecoin-fees h3 {padding-inline-end:80px}
+</style>
+<script type="module">
+const root = document.getElementById('eth-stablecoin-fees')
+const find = id => root.querySelector('#fee-' + id)
+const examples = [
+  ['USDT',46097,2.132392947,'3d158551eff865f8c7f8c7ccbdf51a694eca6c083428179d071a7e5f9f8b4123'],
+  ['USDC',45148,0.080875077,'8a4f2c75f54da81063b7bc1875236163c893cf99e4ce0990473777488d341705'],
+  ['USDT',63197,1.068780182,'a21d2445bdb735a0df8324bed084a9ebf61cf1e3bfb5bcc2747e8e6f70ca4f6c'],
+  ['USDC',62248,0.509020725,'d2bdcc011d5485fc8034441a14b6e4d661c720ca0a5d80a95cd68dc8e169bc13']
+]
+const fields = {usd:1531.6,base:0.109,tip:0.15}
+const valid = (key,n) => Number.isFinite(n) && (key === 'usd' ? n > 0 : n >= 0)
+const dollars = new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',minimumFractionDigits:5,maximumFractionDigits:5})
+function display(save) {
+  const mode = find('mode').value
+  const recorded = mode === 'receipt'
+  find('estimate').hidden = recorded
+  find('heading').textContent = recorded ? 'Fee paid' : 'Estimated fee'
+  const data = {mode}
+  let ok = true
+  for (const key of Object.keys(fields)) {
+    const n = find(key).valueAsNumber
+    if (valid(key,n)) data[key] = n
+    else if (recorded && key !== 'usd') data[key] = fields[key]
+    else ok = false
+  }
+  find('err').hidden = ok
+  const body = find('rows')
+  body.replaceChildren()
+  if (!ok) return
+  for (const [coin,gas,original,hash] of examples) {
+    const rate = recorded ? original : data.base + data.tip
+    const eth = gas * rate / 1e9
+    const tr = body.insertRow()
+    const asset = document.createElement('th')
+    asset.scope = 'row'
+    tr.append(asset)
+    const link = document.createElement('a')
+    link.href = 'https://etherscan.io/tx/0x' + hash
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+    link.textContent = coin
+    link.setAttribute('aria-label',coin+' transfer using '+gas+' gas on Etherscan')
+    asset.append(link)
+    const rateCell = tr.insertCell()
+    rateCell.className = 'text-end'
+    rateCell.textContent = rate.toLocaleString('en-US',{maximumFractionDigits:9})
+    const cost = tr.insertCell()
+    cost.className = 'text-end'
+    cost.textContent = dollars.format(eth * data.usd)
+    for (const [cell,value] of [[asset,gas.toLocaleString('en-US')],[cost,eth.toFixed(10)]]) {
+      const label = document.createElement('div')
+      label.className = 'text-muted text-small'
+      label.textContent = value
+      cell.append(label)
+    }
+  }
+  if (save) window.openai?.setWidgetState?.({modelContent:data,privateContent:null}).catch(()=>{})
+}
+function restore(state) {
+  const data = state?.modelContent ?? {}
+  find('mode').value = data.mode === 'receipt' ? 'receipt' : 'estimate'
+  for (const [key,def] of Object.entries(fields)) {
+    const number = valid(key,data[key]) ? data[key] : def
+    if (find(key).valueAsNumber !== number) find(key).value = number
+  }
+  display(false)
+}
+restore(window.openai?.widgetState)
+root.addEventListener('input',()=>display(true))
+window.addEventListener('openai:set_globals',({detail})=>{
+  if (detail?.globals && 'widgetState' in detail.globals) restore(detail.globals.widgetState)
+})
+</script>
