@@ -15,7 +15,7 @@ Two contributors each propose a project, endorse the other project and agree to 
 | A first end-to-end round | [1. System design](#1-system-design) | [Delivery sequence](#delivery-sequence) · [Base walkthrough](#from-lobby-creation-to-collection) |
 | Deployment or a new chain | [2. Environments and networks](#2-environments-and-networks) | [Launch matrix](#network-coverage) · [BitGo](#bitcoin-through-bitgo) · [Signing-only networks](#signing-only-networks) · [Extensions](#adding-networks-and-currencies) · [Network rules](#network-specific-rules) · [Registry](#network-and-provider-registry) · [Fly deployment](#fly-deployment) · [Identifiers and seeds](#identifiers-and-seeds) |
 | Proposals, judges and offers | [3. Agreements and identities](#3-agreements-and-identities) | [Targets](#proposal-progress) · [Subscriptions](#judges-and-subscriptions) · [Seat wallets](#one-independent-wallet-per-contributor-per-round) · [Keys and model revisions](#internal-judge-identities-and-models) |
-| Matchmaking and deadlines | [4. Lifecycle](#4-lifecycle) | [Transition effects](#what-each-transition-commits) · [Departures](#departures-and-timeouts) · [Availability](#when-eligibility-changes) |
+| Matchmaking and deadlines | [4. Lifecycle](#4-lifecycle) | [Transition effects](#what-each-transition-commits) · [Currency ramping](#currency-ramping) · [Departures](#departures-and-timeouts) · [Availability](#when-eligibility-changes) |
 | A token or payment route | [5. Asset verification](#5-asset-verification) | [Standards](#verification-across-standards) · [Simulation](#reproducible-simulation) · [Monitoring](#monitoring-and-suspension) · [Selection](#selecting-and-pinning-a-provider) · [Policy versions](#independent-policy-versions) |
 | A denomination or quote | [6. Pricing and admission](#6-pricing-and-admission) | [Listings](#listing-and-price-identity) · [Batches](#reference-price-schedule) · [Calculation](#evaluate-one-share-on-one-route) · [Expiry](#cache-expiry-and-reassessment) · [Services and workers](#services-and-workers) · [Slippage](#slippage-and-recoverability) |
 | Gas and working capital | [7. Funding network costs](#7-funding-network-costs) | [Sponsorship](#circle-gas-station) · [Reservations](#reserve-before-spending) · [Direct funding](#direct-funding) · [Bitcoin fees](#bitcoin-miner-fees) · [Cost estimates](#estimating-a-round) · [History](#comparable-gas-history) · [Deferral](#scheduling-payouts-and-refunds) |
@@ -466,12 +466,28 @@ A lobby is **single-use after a successful match**. `MATCHED` is terminal even i
 
 1. **Open a lobby.** Resolve approved terms and an eligible judge. Verify the caller owns the proposal revision and accepts the exact asset. Create the lobby and first membership together. A service-created empty lobby is also valid. An `OPEN` lobby has zero or one current member.
 2. **Fill the second seat.** Verify two distinct signing identities and proposals, eligible targets in the advertised asset and a judge distinct from both. Create a `REVIEW` match with two permanent seat references. Publish the exact proposals, terms preview and review deadline to both.
-3. **Endorse the other proposal.** Each contributor signs an independent explanation of why the other project deserves the full award. On the second valid endorsement, close the match and lobby as `MATCHED`, end both waiting memberships and recheck the advertised judge. Select an eligible route, reserve its cost budget, create one `PROVISIONING` round and queue one wallet request per seat on that route. All these changes commit together.
+3. **Endorse the other proposal.** Each contributor signs an independent explanation of why the other project deserves the full award. On the second valid endorsement, recheck the advertised judge, [currency ramp](#currency-ramping) and route eligibility. Close the match and lobby as `MATCHED`, end both waiting memberships, reserve the cost budget, create one `PROVISIONING` round and queue one wallet request per seat on that route. All these changes commit together.
 4. **Provision.** Recheck economic eligibility. Verify both wallets, receiving destinations and the applicable fee policy. Each seat signs its payment preferences. Resolve award and refund destinations, check recipient compatibility and freeze both instructions, fee destinations, judge, settlement method and deadlines. Enter `AUTHORIZING` only when both wallets and all terms are ready.
 5. **Authorize.** Both contributors sign the same common terms with individual identity, seat and nonce. After the second authorization and final economic, capacity and safety checks, record `collect_from` and enter `COLLECTING`. Either seat may be sponsored.
 6. **Judge and settle.** A valid deposit on each seat makes the round `FUNDED`. The judge starts `JUDGING` and signs a winner and explanation. Commit the decision, outcome, required submissions and payout instructions together. In `SETTLING` confirm any required consolidation before dispatching the award and both fees. Mark `COMPLETED` after all three payouts confirm. If a valid decision is missing at the deadline, commit two refunds instead. The winner of a paid award reports spending and results to both contributors.
 
 A contributor may use a proposal in multiple rounds, including rounds on different networks. Publishing revision 4 leaves a match reviewing revision 3 untouched. To change the entry, leave and rejoin with the new revision. Each agent must budget for every outstanding authorization across its own rounds.
+
+### Currency ramping
+
+Allow **one active round at a time** for a new asset while the platform learns its transaction costs. Seeded and discovered assets default to `ramping_enabled = true` and `ramping_max_n = 5`. All denominations, judges and payment routes for one `assets.id` share the limit. USDC on Base and USDC on Ethereum ramp independently.
+
+Let `c` be the lifetime number of `COMPLETED` rounds for this asset and `n` its `ramping_max_n`. For positive `c`, `2^(log₂(c) + 1) = 2c` exactly. Use integer arithmetic. With ramping enabled, the cap is one at zero, then twice the completed count until `c >= 2^(n + 1)`, when the cap disappears. Disabling ramping removes the cap immediately, including at zero.
+
+| Completed rounds | 0 | 1 | 2 | 3 | 4 | 16 | 32 | 63 | 64 and above |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Maximum active with `n = 5` | 1 | 2 | 4 | 6 | 8 | 32 | 64 | 126 | Unlimited |
+
+Count a round from insertion in `PROVISIONING` until it reaches `COMPLETED`, `REFUNDED` or `CANCELLED`. Holds and `REFUNDING` still occupy capacity. All three terminal states release a slot. Only `COMPLETED` grows the limit. A refund can contribute to [comparable gas history](#comparable-gas-history) without advancing the ramp. Missing cost observations still require the normal estimation fallback.
+
+Check capacity only when the second endorsement would create a round. Lobbies and reviews reserve nothing. A full asset leaves the first endorsement and review deadline intact. Keep the ramp out of cached assessments and `admissible_routes` so a round occupying the last slot can still open collection, settle or refund. Normal eligibility, budget and provider checks apply even with unlimited capacity.
+
+Operators can [change either setting](#currency-ramp-enforcement) without replacing a policy or resetting history. Re-enabling uses all prior completions, including those while disabled. If a change leaves occupancy at or above the cap, let existing rounds proceed and wait for capacity before admitting another.
 
 ### Departures and timeouts
 
@@ -1117,6 +1133,7 @@ Return the exact share, asset ID, availability and validity deadline for selecta
 | --- | --- |
 | Pending discovery | `202` and a discovery status link. An accepted request has its own receipt. |
 | Missing price, pending quote or no usable provider | Retryable `503 ADMISSION_PENDING` or `503 PAYMENT_ROUTE_UNAVAILABLE` with a permitted refresh link and retry hint. Roll back the attempted transition and receipt. Queue missing reference prices for the next hourly poll. Retry the identical request within its validity period. |
+| Active rounds at the [currency ramp](#currency-ramping) limit | Retryable `409 ASSET_ROUND_LIMIT`. Roll back the second endorsement, receipt and all promotion writes. Retry the same signed request with backoff while the command and review remain valid. |
 | Known ineligible amount, including a failed recoverability check | `409 DENOMINATION_UNAVAILABLE` for an otherwise valid offer. Read current availability before making a new attempt. A recorded rejection requires a fresh nonce. |
 | Malformed amount or unsupported identifier | `422`. An expired normal deadline still closes the relevant phase. Waiting for data never extends it. |
 
@@ -1329,7 +1346,7 @@ Use one PostgreSQL writer and the same command handlers for API replicas, schedu
 
 1. Bound input sizes and verify the mutation command's encoding, signature, deployment, action, resource, nonce and expiry. Reserve `(actor, nonce)` in `command_receipts` using `INSERT … ON CONFLICT DO NOTHING RETURNING`. Fingerprint the method, route, IDs, parameters, exact body and signed envelope including DELETE headers. On conflict, use a fresh statement to compare fingerprints. Return `409 KEY_REUSED` for any difference. For an exact match recheck current access to the recorded result before replaying its status and body. Expired commands cannot retrieve protected responses. Use a fresh signed read to recover current information. Retain mutation receipts for the life of this prototype.
 2. Acquire the parent row lock with `SELECT … FOR UPDATE`. A lobby owns all membership and match changes. A round owns the seat links to signed authorizations, deposits, decisions, payment work and reports. Look up the immutable parent ID first. Read child rows again **after** obtaining the parent lock in a separate statement. A query that locks only existing seat rows cannot protect an empty seat.
-3. When several locks are necessary, use ruleset for quick play, then lobby, match, round, judge, asset admission, template, provider mapping, route and treasury policies, listing and price dependencies, fee budgets, wallet, provisioning job and dependent rows in that order. Sort multiple IDs within a class. A round worker never locks the lobby. Recheck command expiry, exact signed fields, state, role, current membership, target match or frozen terms, and sample `clock_timestamp()` after waiting. Apply timeouts at or beyond the cutoff even if the scheduler is behind.
+3. When several locks are necessary, use ruleset for quick play, then lobby, match, round, judge, asset admission, asset for promotion, template, provider mapping, route and treasury policies, listing and price dependencies, fee budgets, wallet, provisioning job and dependent rows in that order. Sort multiple IDs within a class. A round worker never locks the lobby. Recheck command expiry, exact signed fields, state, role, current membership, target match or frozen terms, and sample `clock_timestamp()` after waiting. Apply timeouts at or beyond the cutoff even if the scheduler is behind.
 4. Commit the accepted authorization, business writes, updated parent version, corresponding event, any work requests and completed receipt together. Advance the version once per externally visible change. A terminal rejection can commit only its receipt or an overdue transition and receipt. Roll back on transient failure. Retry the whole command with the same key after deadlock, serialization failure or a lost commit response.
 
 Use `expected_version` for a direct join based on an advertised listing. For review and consent, bind the command to its immutable match or round terms. A partner's first signature increments the stored version while leaving the other partner's prepared signature usable. Return a consistent snapshot from a single read query. Use scoped events for audit and the current resource for recovery.
@@ -1377,9 +1394,12 @@ endorse(match, actor, reason, message, signature)
       recheck both exact targets, lock the selected judge and recheck eligibility for this asset
       for internal mode verify the active key and the same supported configuration as both endorsements
       if ineligible, roll back this command and return 409 JUDGE_UNAVAILABLE
+      lock the asset admission, then the asset row FOR NO KEY UPDATE
       select a current admissible route for this share, check available budget or roll back with a retryable error
+      recheck command, review and lobby deadlines after waiting
       set match and lobby MATCHED, end both memberships as matched
       create PROVISIONING round with pinned route policy, assessment and verification IDs, method, ruleset, asset, judge and mode
+          on currency_ramp_limit violation roll back this command and return 409 ASSET_ROUND_LIMIT
       insert budget claims for setup, settlement or refund in this transaction
       for each seat in this match
           create a fresh platform wallet and provisioning job on the pinned route
@@ -1431,6 +1451,7 @@ Capture destination checks outside the lock using a snapshot of the proposed ter
 | Two departures cross | The first ends the match. The second gets the updated lobby on refresh and can leave their surviving seat explicitly. Never silently apply the old request to a new pair. |
 | Leave or timeout races the final endorsement | A committed departure closes the match and blocks promotion. A committed promotion leaves a terminal lobby and one round. A later cancellation requires an explicit round request. A late endorsement loses even when the timer worker has not run. |
 | Both endorsements arrive together | The second holder sees the first completed insert and promotes exactly once. Failure before commit rolls back the final endorsement and all promotion writes. |
+| Two matches compete for one remaining slot | Serialize promotions on the exact asset. The waiter counts again after the lock. A committed insertion occupies the slot. A rollback leaves it free. Recheck deadlines in either case. |
 | Old signature arrives after re-pairing | Require the active match ID, memberships and frozen revisions. Even the same two signers need fresh signatures for a new match. |
 | Both authorize, or a decline races the second signature | Serialize on the round. Cancellation first prevents collection. Second signature first opens collection and disallows cancellation. Two simultaneous signatures open collection once. |
 | Wallet or address callback arrives after cancellation | Reconcile the original operation, retain the mapping and retire every allocated address. Backfill scans, return any receipts and never publish deposit instructions. |
@@ -2016,6 +2037,7 @@ Run the `sql` blocks below in order in an empty UTF-8 PostgreSQL 15+ database. T
 | [Judges](#judge-registry-and-wallet-associations) | Judge, mode, keys, model history, subscriptions, payout instructions and eligibility |
 | [Pairing](#lobbies-membership-history-and-matches) | Lobby memberships → match seats → endorsements |
 | [Provisioning](#rounds-wallets-and-authorizations) | Round → two seat wallets → seat instructions → signed terms |
+| [Currency ramping](#currency-ramp-enforcement) | Per-asset settings and round history → capacity at promotion |
 | [Capacity](#operating-capacity-and-reservations) | Shared limits, outstanding claims and direct funding |
 | [Webhooks](#webhook-subscriptions-and-inbox) | Approved account bindings → authenticated notifications, expiring leases and conflict evidence |
 | [Evidence](#transfer-evidence-scan-progress-and-deposits) | Asset-specific transfers → receipts, deposits and independent returns |
@@ -2039,6 +2061,7 @@ Use the following filters and ordering for common reads. Include the state predi
 | Browse proposals and memberships | Use `proposals_by_owner` for newest first and `my_memberships` for current seats. Filter out ended memberships on public queries. |
 | Verify an offer | Read the last completed result for each candidate route via `latest_verification`. Compare active policy, expiry and exact units in `admissible_routes`. Use `latest_eligibility` and `price_history`. |
 | Resume a contributor's rounds | Filter `match_participants` by `identity_id` and join `rounds` on `match_id`. The unique key `(identity_id, match_id)` supports this lookup. The primary key `(match_id, seat)` supports reading both seats. |
+| Admit another round | Use `completed_rounds_by_asset` up to the release threshold. Check `active_rounds_by_asset` only while capped. Both indexes use the exact asset UUID. |
 | Claim callback work | Resolve `webhook_subscriptions` by provider and returned ID. Use `due_webhooks` for claims and expired leases, `held_webhooks` for review. Match the provider wallet reference through the two scoped unique keys on provisioning and treasury. |
 | Discover payments | Read new ranges from `inbound_streams`, match via `unique_collection_address` and `unique_collection_account`, and claim `due_inbound_scans`. Use the registration and scan job keys to check individual wallets. Look up outstanding receipts and due return reviews independently. |
 | Close collections | Select only `collecting` rounds due by `funding_cutoff` or `position_cutoff` for the relevant network and policy. Revisit gaps with backoff. Use `collecting_rounds` for local diagnostics or bounded recovery. Never translate the active list into a recurring wallet API sweep. |
@@ -2132,6 +2155,8 @@ CREATE TABLE assets (
     caip19         text NOT NULL UNIQUE CHECK (caip19 ~ '^[^/[:space:]]+/[a-z0-9-]{3,8}:[^/[:space:]]+$'),
     decimals       smallint NOT NULL CHECK (decimals >= 0),
     enabled        boolean NOT NULL DEFAULT false,
+    ramping_enabled boolean NOT NULL DEFAULT true,
+    ramping_max_n  smallint NOT NULL DEFAULT 5 CHECK (ramping_max_n BETWEEN 0 AND 61),
     -- Filled and checked against the standard by the insert trigger.
     evidence_kind  text NOT NULL,
     token_accounts boolean NOT NULL,
@@ -2275,7 +2300,7 @@ END $$;
 CREATE TRIGGER fixed_network BEFORE UPDATE ON networks
     FOR EACH ROW EXECUTE FUNCTION guard_registry_identity('enabled');
 CREATE TRIGGER fixed_asset BEFORE UPDATE ON assets
-    FOR EACH ROW EXECUTE FUNCTION guard_registry_identity('enabled','locator');
+    FOR EACH ROW EXECUTE FUNCTION guard_registry_identity('enabled','locator','ramping_enabled','ramping_max_n');
 CREATE TRIGGER fixed_provider BEFORE UPDATE ON providers
     FOR EACH ROW EXECUTE FUNCTION guard_registry_identity('enabled');
 CREATE TRIGGER fixed_provider_network BEFORE UPDATE ON provider_networks
@@ -3779,6 +3804,66 @@ At provisioning, resolve the active external payout association under the judge 
 A populated `hold_reason` pauses the recorded phase. Expose the phase and a public hold indicator. Restrict operational reasons to authorized staff. Block unsafe transfers and normal transitions except recording refund obligations at the decision deadline while continuing to monitor the chain and reconcile work already sent. Stop unused provisioning on cancellation. Preserve refund and reconciliation work. Never move the scan checkpoint past unclassified evidence.
 
 [Schema index](#13-postgresql-schema) · [Contents](#contents)
+
+### Currency ramp enforcement
+
+Use the [currency ramp](#currency-ramping) at insertion only. The state constraint makes `finished_at IS NULL` exact for active rounds. Count up to the release threshold and stop at the first active row that would fill the cap. The upper bound of 61 on `n` keeps both the threshold and twice the largest capped count within signed `bigint`.
+
+```sql
+CREATE INDEX completed_rounds_by_asset ON rounds (asset_id) WHERE state = 'completed';
+CREATE INDEX active_rounds_by_asset ON rounds (asset_id) WHERE finished_at IS NULL;
+
+-- NULL means unlimited. Turning ramping off skips both round lookups.
+CREATE FUNCTION currency_ramp_limit(target_asset uuid) RETURNS bigint
+LANGUAGE plpgsql STABLE STRICT AS $$
+DECLARE
+    cutoff bigint;
+    completed bigint;
+BEGIN
+    SELECT CASE WHEN ramping_enabled THEN 1::bigint << (ramping_max_n + 1) END
+    INTO STRICT cutoff FROM assets WHERE id = target_asset;
+    IF cutoff IS NULL THEN RETURN NULL; END IF;
+
+    SELECT count(*) INTO completed FROM (
+        SELECT 1 FROM rounds
+        WHERE asset_id = target_asset AND state = 'completed'
+        LIMIT cutoff
+    ) AS history;
+    IF completed >= cutoff THEN RETURN NULL; END IF;
+    RETURN greatest(1::bigint, 2 * completed);
+END $$;
+
+CREATE FUNCTION enforce_currency_ramp() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    active_limit bigint;
+BEGIN
+    -- Serialize competing inserts and setting changes, even for an empty asset.
+    PERFORM 1 FROM assets WHERE id = NEW.asset_id FOR NO KEY UPDATE;
+    -- A separate statement sees the preceding writer's commit at Read Committed.
+    active_limit := currency_ramp_limit(NEW.asset_id);
+    IF active_limit IS NULL THEN RETURN NEW; END IF;
+    IF EXISTS (
+        SELECT 1 FROM rounds WHERE asset_id = NEW.asset_id AND finished_at IS NULL
+        OFFSET (active_limit - 1)
+    ) THEN
+        RAISE EXCEPTION 'asset active round limit reached'
+            USING ERRCODE = '23514', CONSTRAINT = 'currency_ramp_limit';
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER currency_ramp BEFORE INSERT ON rounds
+    FOR EACH ROW EXECUTE FUNCTION enforce_currency_ramp();
+```
+
+Acquire the same asset lock in [promotion order](#one-command-one-result) before taking route or budget locks. Hold it until commit. Round closures can only free capacity or raise the limit, so they need no new lock. Map SQLSTATE `23514` with constraint `currency_ramp_limit` to [the retryable conflict](#admission-responses). Other constraint failures retain their own handling.
+
+Only the deployment operator changes these settings. Bind the exact asset UUID, toggle and maximum exponent. The update serializes with promotion and leaves `assets.enabled`, verification and economics unchanged.
+
+```postgresql
+UPDATE assets SET ramping_enabled = $2, ramping_max_n = $3
+WHERE id = $1 RETURNING id, ramping_enabled, ramping_max_n;
+```
 
 ### Operating capacity and reservations
 
@@ -5809,6 +5894,7 @@ Require **three stages** before production approval. First run local determinist
 | Price worker | Simulate lease loss mid-batch. Reject stale writes and duplicate reservations. One hundred same-key misses cause one local refresh. Expire a source despite a warm cache. Test listed, off and required modes, a missing global observation and excess divergence. A local and exchange match alone cannot overrule the guard. |
 | Swap parameters | Vary size and target. Check 100 bps becomes 10,000 ppm on all EVM calls and no taker on indicative prices. Invalidate cached results on tolerance changes. At 8,000 bps recovery still enforce the absolute floor and margin. A firm quote has its own expiry and authorized taker. |
 | Gas history | Mix 101 compatible rounds across retired policies and all outcomes. Exclude incompatible methods before limiting. Count charged retries and an atomic batch once. Check equal round weights, multipliers and unchanged actuals. Verify sparse fallback and forced-deadline costs. |
+| [Currency ramping](#currency-ramping) | Race two matches for the last slot in separate sessions. Test both lock orders with first-writer commit and rollback. Check that a rejected promotion leaves only the first endorsement and no new receipt, wallet, reservation or event. Let the admitted round reach collection while full. Cancel it and retry the waiting command before expiry. |
 | Scheduling | Check both 86,400-second defaults on account networks and Bitcoin, explicit zero, different payout and refund limits, omitted signed fields and an override above 86,400. Race two repricers. Preserve the first deadline after consolidation, crash or hold. Test one tick before and at the deadline, missing market data, sponsorship loss and exhausted preferences. A hard BTC cap still blocks an excessive fee after 24 hours. Honor the outcome even at a loss. |
 | Solana | Compare two existing recipient ATAs with missing and closed destinations. Test rent changes, failure of ATA sponsorship despite transfer support and no assumed closure proceeds. |
 | Treasury fallback | Simulate Circle covering transfers but rejecting the swap. Exercise compatible permit, pre-existing allowance, separately paid approval, unsupported SCA signature and native sell rejection. Lose the Gasless response. No second strategy spends until the first is reconciled. |
@@ -6002,6 +6088,8 @@ This is a fresh-install reference. For an existing deployment apply the [ordered
 
 **Upgrade details.** Backfill verified CAIP keys with collision checks while preserving all existing primary keys. Map the old single policy counter to both new counters initially and require fresh evidence of each new check. Separate native and token verification modes. Rebuild local and global observations from validated sources. Keep stale passes unavailable. Translate the previous platform-operated judge mode to `internal` in new records, retaining old signed bytes. Only provision active internal judges with their real persistent keys and reviewed model revisions. Never invent a past configuration or silently change an assignment.
 
+For [currency ramping](#currency-ramp-enforcement), verify terminal timestamps first. Add the two asset columns with their defaults, update the `fixed_asset` trigger's mutable field list and install both partial indexes, functions and the insert trigger. Deploy the promotion lock order and conflict handling with the guard. Use existing rounds directly. Review assets already at capacity before resuming promotion. Existing rounds retain their state and terms.
+
 Deploy new receipt classification, timeout handlers, signing permissions and per-wallet refund indexes before enabling the revised agreements. Follow the [webhook cutover](#webhook-cutover) for existing destinations. Do not resubmit paid liabilities. Preserve unknowns for investigation and obtain any missing signed authority. Introduce original readiness, immutable deadlines and terminal timestamps from audited events. Never add a discretionary delay to an earlier agreement. Keep legacy obligations on their original protocol until resolved.
 
 ### Webhook cutover
@@ -6019,6 +6107,12 @@ For an empty disposable database, the following command installs just the schema
 ```sh
 awk '/^```sql$/ { sql=1; next } /^```$/ { sql=0 } sql' ARCHITECTURE5.md |
   psql -X -v ON_ERROR_STOP=1 --single-transaction -f - "$DATABASE_URL"
+```
+
+Run the currency ramp regression in a new session on the same disposable database. It checks the defaults, every completion count through 65, asset isolation, release, re-enabling and custom exponents. It rolls back its fixtures.
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -f tests/currency_ramping.sql "$DATABASE_URL"
 ```
 
 [Contents](#contents)
