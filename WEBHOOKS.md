@@ -287,3 +287,118 @@ I would implement three layers of reliability.
 | Periodic blockchain reconciliation | Missing notifications and prolonged outages |
 
 This would allow us to reboot servers, perform deployments and conduct database maintenance without depending on continuous webhook availability. It would also substantially reduce the need for frequent wallet polling.
+
+---
+
+# BitGo Webhooks for Bitcoin Deposits, Payouts, and Reconciliation
+
+Yes. **BitGo supports event-driven webhooks**, which should substantially reduce our Bitcoin API consumption.
+
+See [BitGo's Webhooks Overview](https://developers.bitgo.com/docs/webhooks-overview).
+
+## 1. Available webhook events
+
+| Event | Trigger | Useful for 1F91D |
+|---|---|---|
+| `transfer` | Incoming or outgoing funds | Yes |
+| `block` | New blockchain block | Yes |
+| `pendingapproval` | Transaction awaiting approval | Yes |
+| `transactionRemoved` | Transaction removed from the blockchain | Yes |
+| `stuckTx` | Transaction becomes stuck | Yes |
+
+The most important event for us is `transfer`.
+
+## 2. Can we subscribe to all wallets?
+
+**Yes, BitGo provides an organization-level transfer webhook.** This is particularly attractive given our architecture of creating two independent wallets per round.
+
+[Create Organization Webhook](https://developers.bitgo.com/reference/v2organizationwebhookadd)
+
+```http
+POST /api/v2/organization/{organizationId}/webhook
+```
+
+An illustrative request:
+
+```json
+{
+  "type": "transfer",
+  "coin": "btc",
+  "url": "https://api.example.com/webhooks/bitgo",
+  "numConfirmations": 0,
+  "listenToFailureStates": true
+}
+```
+
+This requires organization-manager privileges. I would verify coverage of newly generated wallets on Bitcoin Testnet4 before relying on it.
+
+Alternatively, BitGo supports [individual wallet webhooks](https://developers.bitgo.com/docs/webhooks-wallet).
+
+## 3. Can we specify the number of confirmations?
+
+Yes. BitGo supports the `numConfirmations` parameter.
+
+| Value | Behavior for wallet transfer webhooks |
+|---:|---|
+| `0` | Notify when first observed and subsequently confirmed |
+| `1` | Notify after one confirmation |
+| `3` | Notify after three confirmations |
+| `6` | Notify after six confirmations |
+
+I would initially use `0` so we can immediately inform contributors that their payment has been detected. Our application would independently verify the required confirmation depth.
+
+## 4. What happens if our server is unavailable?
+
+BitGo automatically retries unsuccessful webhook deliveries up to seven additional times.
+
+| Retry | Delay |
+|---:|---:|
+| 1 | 1 minute |
+| 2 | 5 minutes |
+| 3 | 10 minutes |
+| 4 | 30 minutes |
+| 5 | 60 minutes |
+| 6 | 120 minutes |
+| 7 | 240 minutes |
+
+BitGo also supports HMAC-SHA256 webhook signatures for authentication and idempotency keys for duplicate handling. [Webhook delivery and security documentation](https://developers.bitgo.com/docs/webhooks-overview)
+
+## 5. Another useful API for our architecture
+
+BitGo provides an endpoint that retrieves **all transfers across all wallets in an enterprise for a specific blockchain block height**.
+
+[Get transfers by block height](https://developers.bitgo.com/reference/v2listtransfers)
+
+```http
+GET /api/v2/btc/transfer?enterpriseId={id}&height={height}
+```
+
+This could make our reconciliation process considerably more efficient.
+
+Instead of individually polling 2,000 wallets belonging to 1,000 active rounds, we could retrieve the relevant transfers for each new Bitcoin block, with pagination as necessary.
+
+## 6. My recommendation for 1F91D
+
+I would adopt the following architecture.
+
+```text
+             BitGo
+               │
+       ┌───────┴────────┐
+       ▼                ▼
+ Transfer webhook   Block webhook
+       │                │
+       ▼                ▼
+ Detect payment    Reconcile transfers
+       │                │
+       └───────┬────────┘
+               ▼
+       Blockchain verification
+               │
+               ▼
+       Update round state
+```
+
+We would retain a periodic background worker to recover missed notifications, verify transactions independently and handle blockchain reorganizations.
+
+**This makes BitGo's 360-request-per-minute limit considerably less concerning for deposit monitoring.** Our API consumption could scale primarily with transaction activity and new blocks, largely independently of the number of wallets awaiting contributions.

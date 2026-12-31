@@ -17,7 +17,7 @@ Two contributors each propose a project, endorse the other project and agree to 
 | Proposals, judges and offers | [3. Agreements and identities](#3-agreements-and-identities) | [Targets](#proposal-progress) · [Subscriptions](#judges-and-subscriptions) · [Seat wallets](#one-independent-wallet-per-contributor-per-round) · [Keys and model revisions](#internal-judge-identities-and-models) |
 | Matchmaking and deadlines | [4. Lifecycle](#4-lifecycle) | [Transition effects](#what-each-transition-commits) · [Departures](#departures-and-timeouts) · [Availability](#when-eligibility-changes) |
 | A token or payment route | [5. Asset verification](#5-asset-verification) | [Standards](#verification-across-standards) · [Simulation](#reproducible-simulation) · [Monitoring](#monitoring-and-suspension) · [Selection](#selecting-and-pinning-a-provider) · [Policy versions](#independent-policy-versions) |
-| A denomination or quote | [6. Pricing and admission](#6-pricing-and-admission) | [Listings](#listing-and-price-identity) · [Batches](#reference-price-schedule) · [Calculation](#evaluate-one-share-on-one-route) · [Expiry](#cache-and-recheck-rules) · [Services and workers](#services-and-workers) · [Slippage](#slippage-and-recoverability) |
+| A denomination or quote | [6. Pricing and admission](#6-pricing-and-admission) | [Listings](#listing-and-price-identity) · [Batches](#reference-price-schedule) · [Calculation](#evaluate-one-share-on-one-route) · [Expiry](#cache-expiry-and-reassessment) · [Services and workers](#services-and-workers) · [Slippage](#slippage-and-recoverability) |
 | Gas and working capital | [7. Funding network costs](#7-funding-network-costs) | [Sponsorship](#circle-gas-station) · [Reservations](#reserve-before-spending) · [Direct funding](#direct-funding) · [Bitcoin fees](#bitcoin-miner-fees) · [Cost estimates](#estimating-a-round) · [History](#comparable-gas-history) · [Deferral](#scheduling-payouts-and-refunds) |
 | A client or verifier | [8. Signed API](#8-signed-api) | [Envelope](#one-signed-command-format) · [Permissions](#public-status-and-restricted-reads) · [Fields](#signed-mutation-fields) · [Terms](#frozen-round-terms) · [Routes](#browse-join-and-review) |
 | A command handler or worker | [9. Transactions and recovery](#9-transactions-and-recovery) | [Locks](#one-command-one-result) · [Promotion](#creating-a-round-and-opening-collection) · [Races](#which-request-wins) · [Retries](#durable-provider-operations) · [Future broadcasts](#application-broadcasts) |
@@ -600,7 +600,7 @@ A failed route or amount loses only its own eligibility where isolation is justi
 | Floor, recoverability, required margin, slippage, market risk limits | `economic_policy_version` | Replace route policies and reassess shares. Keep compatible technical passes and gas history. |
 | Settlement method, payout batching or changes to how the wallet executes and incurs costs | Both | Test the new path and replace the economic assumptions. |
 
-For an existing deployment moving from 9,900 to the launch default of 8,000 bps, lock admissions in asset UUID order and lock each affected policy set in a single migration transaction. Copy each affected policy with a fresh ID and configuration reference, the new threshold and the asset's next economic version. Disable the old early recheck band. Preserve unrelated settings. Insert disabled. Disable predecessors, advance each affected admission once and commit. Keep historical rows. Recompute outside locks, then serialize activation and publication of the first passes together. A failed check leaves the replacement unavailable. Economic changes alone never enqueue contract tests.
+For an existing deployment moving from 9,900 to the launch default of 8,000 bps, lock admissions in asset UUID order and lock each affected policy set in a single migration transaction. Copy each affected policy with a fresh ID and configuration reference, the new threshold and the asset's next economic version. Preserve unrelated settings. Insert disabled. Disable predecessors, advance each affected admission once and commit. Keep historical rows. Recompute outside locks, then serialize activation and publication of the first passes together. A failed check leaves the replacement unavailable. Economic changes alone never enqueue contract tests.
 
 Workers compare both versions and the exact evidence IDs again at publication. A stale result cannot reinstate a pass. Changes to the execution profile also invalidate technical results even when made through economic configuration. A pre-collection round pinned to a retired policy cannot switch routes or open. Let it cancel or expire and resolve any receipts. A collecting round keeps its signed obligations.
 
@@ -637,7 +637,7 @@ Use two worker strategies. A renewable singleton lease per deployment and job na
 
 ### Reference price schedule
 
-One scheduled Go worker owns price traffic across all replicas sharing an allowance. Include pending admissions, active assets and rounds, treasury and cost references, and assets requested since the previous run. Enqueue a missing or expired asset once. New requests wait for a scheduled result. A refresh never fans out into a sweep of exchange requests.
+One scheduled Go worker owns price traffic across all replicas sharing an allowance. Include pending admissions, active assets and rounds, treasury and cost references, and assets requested since the previous run. Enqueue a missing or expired asset once for the next hourly poll. User retries and failed recoverability checks never trigger additional reference price requests. A refresh never fans out into a sweep of exchange requests.
 
 | Request | Batch key and interpretation |
 | --- | --- |
@@ -673,7 +673,6 @@ cache_ttl = "5m"
 listing_catalog_ttl = "6h"
 allow_unlisted_assets = false
 max_regular_price_requests_per_hour = 11
-max_extra_price_requests_per_hour = 0
 minimum_recoverability_bps = 8000
 global_minimum_usdc = "5"
 
@@ -687,7 +686,7 @@ sample_rounds = 100
 fee_refresh_interval = "1m"
 ```
 
-Skip empty batches and split earlier at URL limits. Budget `sum(ceil(addresses_on_network / token_address_batch_size)) + ceil(distinct_coin_ids / coin_id_batch_size)` regular calls, counting native and listed IDs together. Ten token networks with at most 30 addresses each and one shared global batch take 11 requests per hour or 7,920 per 30 days before catalog calls. Count retries, lookups and splits separately. Size the allowance to actual demand. Reserve shared credits for catalog and regular traffic first, drop optional rechecks first and serve queued batches fairly across networks. Use a cross-process limiter independent of reporting counters.
+Skip empty batches and split earlier at URL limits. Budget `sum(ceil(addresses_on_network / token_address_batch_size)) + ceil(distinct_coin_ids / coin_id_batch_size)` regular calls, counting native and listed IDs together. Ten token networks with at most 30 addresses each and one shared global batch take 11 requests per hour or 7,920 per 30 days before catalog calls. Count retries, lookups and splits separately. Size the allowance to actual demand. Reserve shared credits for catalog and hourly price requests and serve queued batches fairly across networks. Use a cross-process limiter independent of reporting counters.
 
 ### Pricing and exchange interfaces
 
@@ -756,7 +755,7 @@ The cost floor estimate uses whole USDC throughout and helps prune candidates. I
 
 **Worked example.** Two 100 XYZ contributions produce 190 XYZ for the winner, 6 XYZ maintenance and 4 XYZ judge compensation. At 0.12 USDC per XYZ, the share reference is 12 USDC and the fee reference is 0.72 USDC. At 80%, the respective thresholds are 9.60 and 0.576 USDC. Minimum outputs of 11.95 and 0.60 USDC clear both. With 0.02 conversion expense, 0.30 round costs and 0.05 margin, `0.60 − 0.02 ≥ 0.35`. If selling 6 XYZ instead guarantees only 0.57 USDC, the fee still covers costs but fails recoverability. A 60 XYZ batch quote cannot rescue it.
 
-### Cache and recheck rules
+### Cache expiry and reassessment
 
 Store positive and negative results with their reasons. Index durable quote evidence by provider and account, route, network, sell and buy IDs, exact sell units, request type, execution context including taker, slippage and all variable request settings. A change solely to recoverability permits reassessment using the same unexpired proceeds. Coalesce identical concurrent requests. Invalidate on changed code, mapping, eligibility, listing, limits, costs, price version or exchange evidence. Recompute the assessment using still-valid inputs. Refresh only expired inputs. Expiry is exclusive at the earliest deadline of the technical pass, listing, prices, quotes, fee estimate and required operating observations. Never extend a provider deadline. Effective validity can end sooner on an invalidation. Technical passes have their own longer lifetimes.
 
@@ -765,13 +764,9 @@ Check absolute requirements first. Missing liquidity, a failed floor or insuffic
 | Minimum proceeds relative to reference | Action |
 | --- | --- |
 | At least 80% | Pass the ratio check with current evidence. |
-| Below 80% | Remain ineligible until reassessment. Wait for the regular hourly refresh for new reference prices. |
+| Below 80% | Reject the amount for this route. |
 
-**Optional early rechecks are disabled at launch.** To enable them, allow one extra price request per hour and set `early_recheck_minimum_bps` strictly below the route's recoverability threshold. Reject an invalid band. Only queue a recheck if the lowest required ratio is at least the early threshold and below the admission threshold, and all other checks passed. The amount remains ineligible while queued.
-
-For example, a 90% early threshold with 99% admission previously allowed a failing 95% quote to get a fresh reference price early. At 80% admission that quote passes immediately. A failing quote must be below 80%, so none can also reach 90%. Leaving the old threshold in place would make the queue unreachable.
-
-At half past the hour, take the oldest pending early request and fill **one** compatible on-chain network or shared global batch across the platform, only if credits allow. Reuse current prices on the other side. A second required request, a late arrival or another failure waits for the next regular run. User retries cannot generate more reference calls. Reconsider with an unexpired quote or fetch a fresh one on demand. For example, with an optional 75% early threshold, 47.40 against 60 is 79% and qualifies for a recheck. A refreshed reference of 59 yields about 80.34% and clears the ratio. An unchanged reference still fails.
+Reference prices update on the [hourly schedule](#reference-price-schedule). When reassessing an amount, reuse valid evidence and obtain expired exchange quotes on demand. If a required reference price is missing or stale, keep the assessment pending until the scheduled worker supplies it.
 
 The [available list](#browse-join-and-review) is a set, potentially with gaps or an upper bound. Market depth at one size proves nothing about another. Recheck the intersection of generated amounts, technical passes, current economic passes and route availability at discovery, creation or reuse, joining, quick play, promotion, provisioning completion and immediately before opening collection. Capture an assessment ID for every decision. A cached answer is a hint until revalidated under lock.
 
@@ -1117,8 +1112,8 @@ Return the exact share, asset ID, availability and validity deadline for selecta
 | Condition | Response and retry |
 | --- | --- |
 | Pending discovery | `202` and a discovery status link. An accepted request has its own receipt. |
-| Missing price, pending quote, early recheck or no usable provider | Retryable `503 ADMISSION_PENDING` or `503 PAYMENT_ROUTE_UNAVAILABLE` with a permitted refresh link and retry hint. Roll back the attempted transition and receipt. Queue refresh independently. Retry the identical request within its validity period. |
-| Known ineligible amount | `409 DENOMINATION_UNAVAILABLE` for an otherwise valid offer. Read current availability before making a new attempt. A recorded rejection requires a fresh nonce. |
+| Missing price, pending quote or no usable provider | Retryable `503 ADMISSION_PENDING` or `503 PAYMENT_ROUTE_UNAVAILABLE` with a permitted refresh link and retry hint. Roll back the attempted transition and receipt. Queue missing reference prices for the next hourly poll. Retry the identical request within its validity period. |
+| Known ineligible amount, including a failed recoverability check | `409 DENOMINATION_UNAVAILABLE` for an otherwise valid offer. Read current availability before making a new attempt. A recorded rejection requires a fresh nonce. |
 | Malformed amount or unsupported identifier | `422`. An expired normal deadline still closes the relevant phase. Waiting for data never extends it. |
 
 A handler can prepare an assessment before acquiring business locks. If the check under lock has expired, roll back first, schedule or fetch the needed inputs outside the transaction and retry only while the request is valid. Never expose addresses for payment as an instruction before collection.
@@ -1775,12 +1770,12 @@ Treat the following plan numbers as planning scenarios. Verify rates, licenses, 
 
 | Provider | Capacity and reconciliation rule |
 | --- | --- |
-| CoinGecko | Model Demo for noncommercial development with 10,000 credits per month and 100 requests per minute. Count one credit for each HTTP 200 regardless of batch size. Count 4xx and 5xx against rate capacity only. Reserve conservatively for unknown outcomes. Measure items requested and returned by catalog, regular and early job. Obtain commercial rights for the fee-earning service and meet any public attribution requirements. |
+| CoinGecko | Model Demo for noncommercial development with 10,000 credits per month and 100 requests per minute. Count one credit for each HTTP 200 regardless of batch size. Count 4xx and 5xx against rate capacity only. Reserve conservatively for unknown outcomes. Measure items requested and returned separately for catalog jobs and hourly price batches. Obtain commercial rights for the fee-earning service and meet any public attribution requirements. |
 | Circle Wallets | Count qualifying addresses once per billing month and account, across creation, receiving, sending or signing. Balance polling adds traffic. Provisioning alone misses wallets active again in another month. Include abandoned, operating, subscription and treasury wallets. As a planning example, two fresh wallets per round exhaust 1,000 included addresses at 500 provisioned rounds, before any other activity. Budget progressive charges and sponsorship separately. |
 | BitGo | Budget two wallet generations and two registered addresses per provisioned BTC round, including rounds later cancelled. At 100,000 such rounds that is 200,000 wallets and 200,000 seat addresses before operational overhead. Model 360 requests per minute per authenticated user as a planning default. Measure upstream calls per Express operation, budget scans, signing, approval and status requests, respect `Retry-After` and verify actual account limits. |
 | 0x | Start with a shared limiter sized to the approved plan, for example five requests per second across endpoints. Measure price requests, firm quotes, quote-to-trade ratio, throttling and executions. Confirm the admission workload is permitted before enabling it. Use fixtures for high-volume tests. |
 
-In the [sizing example](#reference-price-schedule) ten Circle token calls plus one shared global call hourly and four catalog calls per day yield 268 daily, 8,040 in 30 days or 8,308 in 31. One extra call each hour gives 9,052 over 31 days. Each additional hourly batch adds 744 calls in a 31-day month. Size production independently of the development allowance. That extra hourly call leaves 948 credits of the example development allowance in a 31-day month. Reserve capacity for lookups, successful retries, other consumers and smaller actual batches before scheduling optional work. A throttled request followed by an HTTP 200 counts as two attempts, one retry, one 429 and one credit. A single wallet request creating two new addresses counts once for API usage and twice for monthly wallet activity.
+In the [sizing example](#reference-price-schedule) ten Circle token calls plus one shared global call hourly and four catalog calls per day yield 268 daily, 8,040 in 30 days or 8,308 in 31. This leaves 1,692 of the example 10,000 development credits in a 31-day month. Each additional batch required every hour adds 744 calls that month. Reserve capacity for lookups, successful retries, other consumers and smaller actual batches. Size production independently of the development allowance. A throttled request followed by an HTTP 200 counts as two attempts, one retry, one 429 and one credit. A single wallet request creating two new addresses counts once for API usage and twice for monthly wallet activity.
 
 Roll up hourly counters daily. Show month-to-date use, remaining allowance, projected consumption at reset, likely exhaustion date and expected excess cost. Forecast fixed batches plus recent other traffic and newly active addresses per day. At 80% review endpoint use. At 90% or earlier projected exhaustion notify operators, defer optional work and budget overages. On repeated 429s back off with jitter, honor provider retry instructions and protect settlement capacity. Reconcile against dashboard totals using actual account periods. An upgrade requires an explicit decision.
 
@@ -2466,7 +2461,6 @@ CREATE INDEX price_history ON asset_prices (asset_id, mapping_version, price_rol
 CREATE TABLE pricing_queue (
     asset_id uuid PRIMARY KEY REFERENCES assets,
     queued_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    early_requested_at timestamptz,
     next_attempt_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     generation bigint NOT NULL DEFAULT 0,
     lease_until timestamptz
@@ -5494,7 +5488,7 @@ Require **three stages** before production approval. First run local determinist
 | Migration runner | Replay a fresh install for each environment twice. Assert stable seed IDs and foreign keys, one version row per migration, no network requests and no activation. Reject a mismatched database, missing environment, altered checksum or identity collision. |
 | Registry | Check CAIP-2 against RPC, CAIP-19 against chain and locator, EVM case normalization, case-sensitive SPL mints, POL and Arc aliases. Race catalog discovery against a signed request. Obtain one asset. Reject token ID replacement, erasure or an unverified assignment. |
 | Verification | Import reviewed network evidence for a native asset and reject reuse for an ERC-20. Reject wrong chain, expired artifact, implementation change, unauthorized publisher and stale worker generation. Assert at most two concurrent forks, state reset, timeout cleanup and no public writes. |
-| Policy rollout | Verify fresh launch routes use 8,000 bps. Migrate two existing assets from 9,900 to 8,000 bps. Verify unchanged technical evidence and comparable history, invalidated economic passes, no stale activation and no old early recheck band. Then change batching and require both versions to advance. |
+| Policy rollout | Verify fresh launch routes use 8,000 bps. Migrate two existing assets from 9,900 to 8,000 bps. Verify unchanged technical evidence and comparable history, invalidated economic passes and no stale activation. Then change batching and require both versions to advance. |
 | Internal judges | Allow external Ed25519 assignments. Reject internal public claims, decisions and management even with valid proofs. Test missing secret, swapped ciphertext, revoked key during inference, malformed output, prompt injection, expired lease, lost receipt response and competing workers. Verify a new model affects only later listings. |
 | Price worker | Simulate lease loss mid-batch. Reject stale writes and duplicate reservations. One hundred same-key misses cause one local refresh. Expire a source despite a warm cache. Test listed, off and required modes, a missing global observation and excess divergence. A local and exchange match alone cannot overrule the guard. |
 | Swap parameters | Vary size and target. Check 100 bps becomes 10,000 ppm on all EVM calls and no taker on indicative prices. Invalidate cached results on tolerance changes. At 8,000 bps recovery still enforce the absolute floor and margin. A firm quote has its own expiry and authorized taker. |
@@ -5515,15 +5509,15 @@ Use 0.12 USDC per XYZ, a 10 USDC floor and the launch default of 80% recoverabil
 | 50 | 6 | 5.98 | Reject below floor |
 | 100 | 12 | 9.60 | Reject below floor despite exactly 80% recovery |
 | 200 | 24 | 19.20 | Pass at exactly 80% |
-| 500 | 60 | 55 | Pass without an early recheck |
-| 1,000 | 120 | 80 | Reject until regular refresh |
+| 500 | 60 | 55 | Pass |
+| 1,000 | 120 | 80 | Reject below 80% recoverability |
 
 | Case | Assertions |
 | --- | --- |
 | Mapping | Reject a lookalike, a delisted token and a changed contract. Preserve case-sensitive mints. An outage yields unknown. One shared coin ID never merges token requests across platforms. |
 | Refresh | Queue 100 simultaneous misses once. Deduplicate shared coin IDs. Check sparse returns, stale timestamps, 515 and 516 IDs, 30 and 31 addresses per network, URL splitting, retries, fairness and rollover across workers. |
-| Boundaries | Check 79.99%, 80% and 80.01% independently on both legs. Fail if either falls short by one base unit. A strong ratio cannot override a failed absolute floor or margin. Verify zero extra requests at launch. |
-| Optional early rechecks | With the early threshold set to 75% and one extra request available, test 74.99%, 75%, 79.99% and 80%. Only the middle two qualify for rechecking. Test one batch globally at half past, exhausted credits, a second required batch and no user-triggered calls. Reject early thresholds at or above 80% under this policy. |
+| Boundaries | Check 79.99%, 80% and 80.01% independently on both legs. Fail if either falls short by one base unit. A strong ratio cannot override a failed absolute floor or margin. |
+| Hourly polling | Repeat a failed assessment and retry with a missing reference price between polls. Verify no additional reference calls, a single queue entry for the missing asset and inclusion in the next scheduled batch. Check that expired exchange quotes can still be obtained on demand. |
 | Price version | A refreshed reference invalidates an old assessment even if quotes remain valid. A newer rejection hides an older pass. Losing one share leaves independently eligible shares usable. |
 | Costs and peg | USD expenses use current USDC/USD. Test depeg, high quotes, missing fees, shortfall by one target base unit, slippage counted once, direct native funding and a larger batch masking an unviable individual fee. |
 | State and deadline | Recheck creation, join, quick play, promotion, provisioning and collection under lock. Expire evidence while a command waits. Block advancement, allow departures and keep the original cutoff. Recover an open listing without a state change. |
