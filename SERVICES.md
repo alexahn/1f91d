@@ -110,11 +110,11 @@ The service should return the expected proceeds and minimum proceeds, leaving th
 
 ### Estimating settlement costs by outcome
 
-Use the **latest 100 comparable rounds across all available history**. Include `COMPLETED`, `REFUNDED` and eligible [`SETTLED_WITH_SKIPS` rounds](ARCHITECTURE5.md#comparable-gas-history). Require [compatible execution settings](#8-gas-cost-history-across-route-policy-changes) and actual charges for all verified pool submissions before applying the configurable sample limit. A rolling 30-day view can help monitor costs. Inactive assets keep their older observations.
+Use the **latest 100 comparable rounds across all available history**. Include `COMPLETED`, `REFUNDED` and eligible [`SETTLED_WITH_SKIPS` rounds](ARCHITECTURE5.md#comparable-gas-history). Require [compatible execution settings](#8-gas-cost-history-across-route-policy-changes) and a finalized execution cost before applying the configurable sample limit. A round in [`FINALIZING`](ARCHITECTURE5.md#finalizing-a-round) still occupies capacity and contributes no sample. A rolling 30-day view can help monitor costs. Inactive assets keep their older observations.
 
 For `SETTLED_WITH_SKIPS`, require positive measured gas usage or, on Solana, a positive measured network fee. Ignore skipped submissions and exceptional returns. If both consolidation and payout were skipped, the round contributes no sample. Defer rounds with missing usage evidence.
 
-[Currency ramping](ARCHITECTURE5.md#currency-ramping) counts every `COMPLETED` and `REFUNDED` round. A `SETTLED_WITH_SKIPS` round counts once when [`rounds.cached_pool_cost_usd`](ARCHITECTURE5.md#cached-pool-cost) is positive. The ramp uses lifetime history across routes. The cached amount can include only part of a round's expenses, so the gas service still checks individual charges and usage before sampling.
+[Currency ramping](ARCHITECTURE5.md#currency-ramping) counts every `COMPLETED` and `REFUNDED` round. A `SETTLED_WITH_SKIPS` round counts once when [`rounds.cached_pool_cost_usd`](ARCHITECTURE5.md#cached-pool-cost) is positive. The ramp uses lifetime history across routes. The finalization guard requires coverage for every executed pool step. Read the cached amount directly for USD costs and use individual receipts for gas units, usage checks and diagnostics.
 
 Refunds usually cost less than a successful settlement. Averaging raw costs would lower the estimate whenever refunds became more frequent, even if settlement costs stayed constant. Apply a multiplier to each round’s total to estimate what a successful settlement would have cost. This lets infrequently traded assets use refund history as well as successful rounds.
 
@@ -133,10 +133,10 @@ Both refund multipliers bring the estimate to 792,000 gas, 1% below the planned 
 
 #### Calculation and reporting
 
-Sum each round’s actual transaction costs in the same currency, including fees paid for retries. Count a batch fee once even when it covers three recipients. Apply the multiplier once to the round total. Estimate full-round gas units separately using the same multiplier. Each sampled round carries equal weight.
+The cached execution cost includes actual network and sponsorship charges for paid attempts and retries. An atomic batch incurs one charge even when it covers three recipients. Apply the multiplier once to the round total. Estimate full-round gas units separately using the same multiplier. Each sampled round carries equal weight.
 
 ```text
-round_cost = sum(actual_transaction_costs)
+round_cost = rounds.cached_pool_cost_usd
 normalized_round_cost = round_cost × outcome_multiplier
 estimated_round_cost = sum(normalized_round_costs) / sample_count
 ```
@@ -374,7 +374,7 @@ type GasCache map[AssetID]GasCacheEntry
 ### How to refresh the cache
 
 1. Look up the entry by `asset_id`. Store the execution settings used to calculate the statistics alongside the value. Reuse a fresh entry only when those settings match the selected route.
-2. On a miss, expiry or incompatible change, select [eligible rounds and their actual charges](#estimating-settlement-costs-by-outcome) for the asset. Join each round to its own policy using `r.route_policy_id = rp.id`, including disabled and superseded policies. Compare the execution settings identified above.
+2. On a miss, expiry or incompatible change, select [eligible rounds and their cached costs](#estimating-settlement-costs-by-outcome) for the asset. Join each round to its own policy using `r.route_policy_id = rp.id`, including disabled and superseded policies. Compare the execution settings identified above.
 3. Order eligible rounds by completion time descending, breaking ties by round ID descending. Apply one limit (default 100) to distinct rounds across all outcomes. Apply the [route’s multipliers](#initial-multipliers-for-ethereum-usdc) and compute one settlement estimate. Group the original costs by outcome for diagnostics.
 4. Replace the entry for `asset_id` only if the execution settings still match when the refresh completes. A change to recoverability alone leaves the cached gas statistics valid.
 
