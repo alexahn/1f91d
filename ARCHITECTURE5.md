@@ -21,7 +21,8 @@ Two contributors each propose a project, endorse the other project and agree to 
 | Gas and working capital | [7. Funding network costs](#7-funding-network-costs) | [Sponsorship](#circle-gas-station) · [Reservations](#reserve-before-spending) · [Direct funding](#direct-funding) · [Bitcoin fees](#bitcoin-miner-fees) · [Cost estimates](#estimating-a-round) · [History](#comparable-gas-history) · [Deferral](#scheduling-payouts-and-refunds) |
 | A client or verifier | [8. Signed API](#8-signed-api) | [Envelope](#one-signed-command-format) · [Permissions](#public-status-and-restricted-reads) · [Fields](#signed-mutation-fields) · [Terms](#frozen-round-terms) · [Routes](#browse-join-and-review) |
 | A command handler or worker | [9. Transactions and recovery](#9-transactions-and-recovery) | [Locks](#one-command-one-result) · [Promotion](#creating-a-round-and-opening-collection) · [Races](#which-request-wins) · [Retries](#durable-provider-operations) · [Future broadcasts](#application-broadcasts) |
-| Funds in a round | [10. Deposits and settlement](#10-deposits-and-settlement) | [Adapters](#network-and-provider-adapters) · [BTC settlement](#bitcoin-settlement) · [Finality](#collection-windows-and-finality) · [Transfer discovery](#discovering-transfers-after-closure) · [Refunds](#deposit-attribution-and-refunds) · [Payouts](#award-settlement) · [Circle batches](#circle-payout-batch) · [Transfer resolution](#tracking-every-transfer) |
+| Payment notifications | [Webhook delivery](#webhook-delivery) | [Circle](#circle-wallet-notifications) · [BitGo](#bitgo-bitcoin-notifications) · [Acknowledgment](#acknowledgment-and-retries) · [Processing](#processing-notifications) · [Storage](#webhook-subscriptions-and-inbox) · [Recovery](#webhook-operations-and-recovery) · [Tests](#webhook-and-replay-tests) |
+| Funds in a round | [10. Deposits and settlement](#10-deposits-and-settlement) | [Adapters](#network-and-provider-adapters) · [BTC settlement](#bitcoin-settlement) · [Finality](#collection-windows-and-finality) · [Shared discovery](#shared-transfer-discovery) · [Refunds](#deposit-attribution-and-refunds) · [Payouts](#award-settlement) · [Circle batches](#circle-payout-batch) · [Transfer resolution](#tracking-every-transfer) |
 | Earned inventory | [11. Treasury](#11-treasury) | [Reservations and execution](#conversion-worker) · [Recovery](#conversion-recovery) · [Gasless swaps](#treasury-swap-execution) |
 | Provider limits and earnings | [12. Operations and reporting](#12-operations-and-reporting) | [Usage](#count-every-attempt) · [Billing](#expenses-and-reconciliation) · [Margin](#financial-reports) · [Incidents](#incident-response) |
 | Storage or migrations | [13. PostgreSQL schema](#13-postgresql-schema) | [Indexes](#access-patterns-and-indexes) · [Financial guards](#guard-the-financial-transitions) · [Installation](#install-the-schema) |
@@ -88,6 +89,7 @@ Listing, price and quote APIs ──► pricing ◄─► PostgreSQL ◄─┘
 | `admission` | Combine all three with technical evidence, costs, limits and policy. Publish time-limited eligibility with reasons and evidence IDs. |
 | `cache`, `worker` | Provide process-local storage, coalesced refresh, singleton polling, concurrent job leases and fencing. |
 | `exchange` | Normalize indicative prices and executable quotes. Keep exchange routing independent of custody and chain verification. |
+| `webhooks` | Authenticate provider callbacks and commit them to the [PostgreSQL inbox](#webhook-subscriptions-and-inbox). Workers route verified notifications to the existing payment and treasury services. The HTTP handler has no spending or credit authority. |
 | `payment` | Own wallet provisioning, budget checks, scans, evidence, submission and reconciliation. `networks/` interprets chain data. `providers/` manages wallet APIs. The round signer can fulfill committed instructions only. |
 | `treasury` | Reconcile earned maintenance inventory, reserve receipts, authorize and verify conversions with separate keys. Never spend participant funds. |
 | `usage`, `finance` | Instrument outbound transports, reconcile fees and invoices and project reports. A missing metric cannot stop a payment. |
@@ -107,6 +109,7 @@ A round handler may query a stored admission result inside a transaction. A scan
 | Which payment route and cost funding method? | Second endorsement | Round, route policy, promotion assessment, reservation and two provisioning jobs |
 | Where and when may funds move? | Freeze before authorization | Resolved instructions, common text and two authorization links |
 | Is it safe to start taking money? | Second authorization | Final assessment on the round, budget reservation, preflight evidence, event and `collect_from` |
+| Which provider events need attention? | Before acknowledging delivery | Approved subscription and durable `webhook_notifications` row, with independent recovery from shared history |
 | Which funds count? | Network finality | Finalized transfers, classifications, deposits and continuous scan checkpoints |
 | Which amounts became payable? | Decision, collection close, judging timeout or nonqualifying receipt | Exclusive pool outcome, per-transfer resolution, submissions and exact payouts |
 | What did the platform earn and spend? | Confirmation, conversion and invoice reconciliation | Fee valuations, receipts, allocations, transaction expenses and provider adjustments |
@@ -114,7 +117,7 @@ A round handler may query a stored admission result inside a transaction. A scan
 ### Delivery sequence
 
 1. Install the schema on a clean database. Build the renderer, exact amount types, transaction helpers, adapters and deterministic clock and provider fixtures. Instrument HTTP from the first call.
-2. Build and verify routes on [all 11 launch networks](#network-coverage). Exercise EVM and Solana through Circle. Use Bitcoin Testnet4 to prove [BitGo wallet provisioning](#bitcoin-through-bitgo), recovery, consolidation, net maintenance receipts, exact award and judge outputs and a net refund from either seat.
+2. Build and verify routes on [all 11 launch networks](#network-coverage). Exercise EVM and Solana through Circle. Use Bitcoin Testnet4 to prove [BitGo wallet provisioning](#bitcoin-through-bitgo), recovery, consolidation, net maintenance receipts, exact award and judge outputs and a net refund from either seat. Ship [webhook delivery](#webhook-delivery) and [shared transfer discovery](#shared-transfer-discovery) together. Test both timely notifications and complete provider silence.
 3. Ship listing reconciliation, price and quote workers, treasury accounting and conversion with the initial deployment. Prove that a newly listed eligible currency can progress from discovery to a live denomination without an application release.
 4. Run the [release checks](#release-gates) on each managed network. A missing required network blocks launch. An ineligible currency remains unavailable for new funding. Activate verified routes together. After launch isolate incidents to affected routes and preserve existing obligations. Defer the signing-only worker and application broadcast infrastructure until [expansion](#enabling-a-signing-only-network).
 
@@ -186,6 +189,7 @@ Keep these decisions explicit for each deployment. An example cost or deadline i
 | Scope | Configure and verify before enabling it |
 | --- | --- |
 | Deployment | Database and environment identity, signing deployment, enabled verifiers, canonical encodings, time source, API and webhook credentials, role grants and redaction |
+| Notifications | HTTPS callback origins per environment, provider account and subscription IDs, allowed topics, key references, supported networks and assets, request bounds, inbox leases, retry delays, replay intervals, source partitions, lag alarms and retention |
 | Network and asset | Chain or genesis ID, finality and collection window, independently checked RPC history, issuer and address, decimals, token program where needed, output limits, USDC reference, valuation mode and local treasury destination |
 | Payment route | Execution mode (`managed` at launch), provider account, wallet type, token mapping, priority, settlement method, payout batching, sponsorship policy, direct funding source or Bitcoin deduction policy, limit scopes, first-use and refund estimates, maximum operation cost and recovery procedure |
 | Bitcoin | BitGo enterprise and coin, private Express endpoint, signing and recovery references, permitted scripts, depth, block window, satoshi limits, award and refund miner fee caps, batching capability and outpoint reservations |
@@ -320,7 +324,7 @@ Use integer base units throughout. Funders cover their own sending fees and deli
 
 For a share of `S` base units the pool is `2S`. Require `S` divisible by 50, so `k = S / 50` is an integer. The award, gross maintenance and judge allocations are `95k`, `3k` and `2k`. Their sum is exactly `2S`. Use checked integer or arbitrary precision arithmetic through generation, rendering and validation. Record the verified integer limit in `asset_admissions.maximum_units`. Bound the entire pool by that limit and each transfer by the applicable chain, asset, account and provider limits. Check all intermediates before converting to a provider type. Verify precision per currency, including zero-decimal and high-precision tokens. The database stores exact integers independently of the machine word size used by a particular adapter. Never round a payout.
 
-In `internal/denominations/generator.go` enumerate 1, 2 and 5 times powers of ten in the asset's own units, including fractions. The next scale begins at 10. Keep only exactly representable integer base units within network limits, divisible by 50, above or equal to the configured minimum and viable for every output. For six-decimal USDC with a 5 USDC floor, the first choices are `5000000`, `10000000`, `20000000`, `50000000` and `100000000`. A different network can start higher.
+In the `internal/denominations` package enumerate 1, 2 and 5 times powers of ten in the asset's own units, including fractions. The next scale begins at 10. Keep only exactly representable integer base units within network limits, divisible by 50, above or equal to the configured minimum and viable for every output. For six-decimal USDC with a 5 USDC floor, the first choices are `5000000`, `10000000`, `20000000`, `50000000` and `100000000`. A different network can start higher.
 
 Accept an existing eligible `ruleset_id` or an exact `(ruleset_template_id, asset_id, share_units)` request. Apply the same server checks to both paths. For every asset require a fresh pass for this share on at least one enabled route before either creating or reusing a ruleset. Only the service creates rulesets. Insert on demand with `ON CONFLICT DO NOTHING`, then read the unique row in a new statement. A changed floor is applied when opening a lobby. Existing offers keep their amount but must still pass current safety and viability checks at each admission. Issue a new template ID for changed settlement policy or treasury routing, preserving all historical offers.
 
@@ -552,7 +556,7 @@ Run the pipeline asynchronously in `internal/verification/`. The service coordin
 | Stage | Required observations and decision |
 | --- | --- |
 | Contract | Pin chain ID and finalized block number and hash. Check `eth_getCode`, `name`, `symbol`, `decimals`, `totalSupply` and `balanceOf`. Require reliable precision even if optional in ERC-20. Bound untrusted metadata. Record bytecode hash, source match where available, upgradeability, implementation address and hash. Inspect recognized ERC-1967 slots with `eth_getStorageAt`. Escalate unknown proxies and unexpected changes. |
-| Provider | Check the exact provider account, network and token mapping. Exercise two independent wallets, address creation, balance reads, deposit scans, sends, broadcasting, confirmation, fee estimates and recovery after ambiguous results. Require independent evidence of actual capabilities beyond a successful estimate. |
+| Provider | Check the exact provider account, network and token mapping. Exercise two independent wallets, address creation, balance reads, inbound and outbound webhook coverage, replay without callbacks, sends, broadcasting, confirmation, fee estimates and recovery after ambiguous results. Require independent evidence of actual capabilities beyond a successful estimate. |
 | Transfers | On a pinned fork execute the deployed code for each candidate share. Check success and supported return data, sender debit, recipient credit, contract and fields of each `Transfer` log, and gas bounds. Compare integer balance deltas. Reject a 100-unit send that credits 98, missing or misleading events, rebasing, pauses, blacklists or limits that break settlement. |
 | Settlement | Simulate the full two-wallet lifecycle described below with the route's account types. Test both winners, a sole deposit on either seat, distinct and shared fee recipients and delayed execution after advancing time and blocks. Reconcile every output and residual balance. |
 | Economics | Apply [the two independent amount checks](#evaluate-one-share-on-one-route) to the actual settlement route. Look for unreliable price history, low depth, limited volume and inconsistent proceeds. Neither a reported valuation nor a future batch is sufficient. |
@@ -633,7 +637,7 @@ Use independent Go packages with repository and adapter interfaces. Keep caches 
 
 Use bounded caches, per-key `singleflight` and cancellation-aware timeouts. Check expiry, source version and relevant configuration before use and again on publication. A local read never advances source time. Coalesce identical requests within each replica and deduplicate durable work across replicas. Fixed provider, account and request settings define a cache namespace. If several configurations are live, partition the value or extend the key. Keep negative results short-lived with explicit reasons. A timeout is missing evidence. Never cache an executable order as an indicative price.
 
-Use two worker strategies. A renewable singleton lease per deployment and job name coordinates price polling and catalog reconciliation. Under a row lock use the database clock, claim an absent or expired lease, increment its generation and store an instance UUID and expiry. Renew only on matching owner, generation and live lease. Recheck these before publishing or advancing a cursor. Key scheduled work by interval and scope, persist request reservations and resume unfinished batches after takeover. For concurrent wallet, verification, scan, judgment, payout and refund jobs use `FOR UPDATE SKIP LOCKED`, individual leases and the [recovery protocol](#durable-provider-operations). Commit claims before network calls. Reconcile unknown effects even if the lease has expired.
+Use two worker strategies. A renewable singleton lease per deployment and job name coordinates price polling and catalog reconciliation. Under a row lock use the database clock, claim an absent or expired lease, increment its generation and store an instance UUID and expiry. Renew only on matching owner, generation and live lease. Recheck these before publishing or advancing a cursor. Key scheduled work by interval and scope, persist request reservations and resume unfinished batches after takeover. For concurrent webhook, wallet, verification, scan, judgment, payout and refund jobs use `FOR UPDATE SKIP LOCKED`, individual leases and the [recovery protocol](#durable-provider-operations). Commit claims before network calls. Reconcile unknown effects even if the lease has expired.
 
 ### Reference price schedule
 
@@ -929,7 +933,7 @@ Use individual refunds by default. Only pair ready refunds on the same network, 
 
 ## 8. Signed API
 
-All routes below use `/v1`. Public reads are anonymous. Every external mutation and every restricted read carries one signed command. Keep both platform wallets' private keys out of the API, messages and responses.
+All participant routes below use `/v1`. Public reads are anonymous. Every participant mutation and every restricted read carries one signed command. The separate [provider callbacks](#webhook-delivery) use provider authentication and can only submit observations. They cannot issue participant commands. Keep both platform wallets' private keys out of the API, messages and responses.
 
 The API spells states in uppercase. SQL stores lowercase. IDs like `L1` and `M2` stand for UUIDs. Network identifiers such as `eip155:1` and `bitcoin:mainnet` are stable registry keys. Amounts travel as unsigned base-10 integer strings in the asset's smallest unit. Reject fractions, exponents and out-of-range values before database conversion. Use exact arithmetic in Go.
 
@@ -1389,7 +1393,7 @@ finish_provisioning(round)
   recheck the pinned internal configuration, key and suspension where applicable
   require the pinned route and share remain admissible and capacity is reserved
   require two successful provisioning jobs with distinct wallets and verified destinations
-  verify registration and initial scan coverage for both destinations from durable observations
+  verify the route's notification bindings, registration and initial shared coverage for both destinations
   for Bitcoin, verify both recovery records, the signed caps, permitted inputs and spendable net outputs for either outcome
   require both seats' signed preferences, resolved destinations and fresh preflight evidence
   verify the selected chain, token accounts, both fee destinations, judge payout authorization if external, fee budget and refund path
@@ -1409,7 +1413,8 @@ authorize(round, actor, message, signature)
       join both links to authorizations and verify both messages against the same frozen terms
       lock the judge and recheck suspension and, for internal mode, active key and pinned configuration
       recheck pinned route policy, verification, current prices, both legs, actual destinations and execution budget
-      require working transfer discovery, safe reservations and operations, save the current collection_assessment_id or roll back
+      require verified discovery and gap recovery for this route, safe reservations and operations
+      save the current collection_assessment_id or roll back
       record collect_from and set COLLECTING
   record round event and result, commit
 ```
@@ -1430,7 +1435,7 @@ Capture destination checks outside the lock using a snapshot of the proposed ter
 | Both authorize, or a decline races the second signature | Serialize on the round. Cancellation first prevents collection. Second signature first opens collection and disallows cancellation. Two simultaneous signatures open collection once. |
 | Wallet or address callback arrives after cancellation | Reconcile the original operation, retain the mapping and retire every allocated address. Backfill scans, return any receipts and never publish deposit instructions. |
 | One seat's allocation times out | Reconcile by its own stable wallet and address operation IDs. Keep the other result. Both wallets must be ready before authorization. |
-| Deadline worker races the scanner | Lock the same round. Closing for missing deposits requires two completed scans through the cutoff. In either order, consider all timely deposits first. |
+| Deadline worker races a notification or replay | Lock the same round. Closing for missing deposits requires both wallet checkpoints through the cutoff. In either order, consider all timely deposits first. |
 | Duplicate judgment or competing refund | Accept decisions only in `JUDGING` from the frozen judge before the cutoff. At or after the cutoff the timeout worker locks that round and commits two refunds if undecided. A committed award excludes refunds of its inputs even after a failed send. |
 | A provider accepts a transfer but the worker crashes | Reconcile by the same operation ID and chain evidence. A lease expiring cannot establish whether money moved. |
 | Two renewals or duplicate observations | Serialize on the judge. One pending request per judge and asset. Credit each finalized transfer once. |
@@ -1488,7 +1493,7 @@ For NEAR and generic EVM, the Circle signing flow returns signed material to the
 
 The first subscription request creates the dedicated subscription wallet, its provisioning job, address reservation and the judge association together. If the API returns `202`, use signed reads to poll `GET /me/judge/subscriptions`. Replaying the same key returns the original receipt. When the wallet is ready, submit a new command with a fresh key to accept the current price. Existing ready wallets skip provisioning.
 
-Under the judge lock, return any pending request for the same asset with its original terms. Otherwise, validate the [subscription configuration](#subscription-payments) and start a new payment window with a fixed amount and exclusive cutoff. If a previous window is still reserved, return its next available start time. Poll pending requests through the finalized cutoff. Send late payments or unsupported amounts to reconciliation.
+Under the judge lock, return any pending request for the same asset with its original terms. Otherwise, validate the [subscription configuration](#subscription-payments) and verified [destination registration](#shared-transfer-discovery) before starting a new payment window with a fixed amount and exclusive cutoff. If a previous window is still reserved, return its next available start time. Process inbound events and shared history matches as they arrive. Check completeness through the finalized cutoff before expiring an unpaid request. Send late payments or unsupported amounts to reconciliation.
 
 [Contents](#contents)
 
@@ -1524,7 +1529,156 @@ Keep network implementations under `internal/payment/networks/` and provider cli
 
 The provider adapter handles credentials, external IDs, pagination and managed requests. The BitGo adapter uses Express for wallet creation and the first signature, BitGo for policy enforcement, co-signing, submission and status, and a chain reader for independent verification. For the future [application mode](#application-broadcasts) compose it with a transaction builder, signer, node broadcaster and independent chain reader behind the same `ProviderAdapter` interface. Implement `ListTransfers` and `GetBalance` from the network reader and `GetOperation` from the journal and chain status. Never call a managed transfer endpoint for a signing-only integration. Translate integer units exactly at its boundary. For example, Circle transfers take a decimal string in whole token units. The `9500000`-unit award becomes `"9.5"` for six-decimal USDC. Use the pinned wallet ID and either the configured token ID or the required network and token address. Reject conflicting metadata and conversions that lose precision.
 
-The network adapter validates evidence from the provider or a separate read-only node or indexer. Use an independent reader if the provider lacks raw receipts, inner instructions, observed transfer details, finality or contiguous history. A webhook can expedite a scheduled scan. Provider status and balance changes alone cannot establish a deposit or payout. Preserve the raw references needed for independent verification. Review provider eligibility, custody, recovery, regulatory obligations and the [release gates](#release-gates) before real-value use.
+The network adapter validates evidence from the provider or a separate read-only node or indexer. Use an independent reader if the provider lacks raw receipts, inner instructions, observed transfer details, finality or contiguous history. [Webhooks](#webhook-delivery) trigger normal transaction discovery. A replayable network or account feed covers missing activity. Reserve wallet-specific history calls for targeted verification and repair. Provider status and balance changes alone cannot establish a deposit or payout. Preserve the raw references needed for independent verification. Review provider eligibility, custody, recovery, regulatory obligations and the [release gates](#release-gates) before real-value use.
+
+### Webhook delivery
+
+**Use signed webhooks as the primary trigger for incoming and outgoing transaction work.** One HTTPS receiver per provider in each deployment serves all its registered subscriptions. The receiver authenticates and saves evidence. Workers check the provider record and the chain. Only the existing payment, judge subscription and treasury handlers can change financial state. A successful HTTP response means the service has durably accepted responsibility for the notification.
+
+```text
+Circle or BitGo ──► authenticate ──► commit notification to PostgreSQL ──► HTTP 200
+                                               │
+                                       claim with a lease
+                                               │
+                                               ▼
+Periodic account or block replay ──► verify transfer or operation ◄── due operations
+                                               │
+                                  check finality and signed terms
+                                               │
+                                  commit evidence and effects once
+```
+
+| Public path | Authentication and permitted action |
+| --- | --- |
+| `HEAD /webhooks/circle` | Circle checks reachability when creating or changing a subscription. Return `200` without side effects. |
+| `POST /webhooks/circle` | Verify the Circle Wallets v2 signature and approved subscription. Accept transaction notifications. |
+| `POST /webhooks/bitgo` | Verify BitGo's signature and registered scope. Accept configured Bitcoin events. |
+
+Use the environment's public HTTPS host. Keep production and test accounts, hosts, keys, subscriptions, queues and databases separate. Treat each independently scoped provider account as a distinct `providers.id` with the appropriate adapter and a unique name. One provider ID can cover several networks. Maintain the [subscription registry](#webhook-subscriptions-and-inbox) under restricted deployment authority. Verify endpoint, environment, account, topics and returned ID against provider configuration. Reconcile existing registrations before creating or replacing one, including after a lost response. Keep old verified IDs during a planned overlap. Preserve their history after disabling delivery. If one receiver serves multiple accounts, resolve the subscription to exactly one registered provider on that path. Give accounts distinct configured paths where identifiers could collide.
+
+Set body, header, time and concurrency limits at the edge and in Go. Preserve the original payload bytes through proxies. Reject unsupported encodings, duplicate signature headers, ambiguous JSON keys and unexpected methods. Restrict source IPs to the maintained provider ranges for that environment where available, with trusted proxy configuration. Always verify the signature. Use the path and bounded identifiers only to select a known verifier. Never fetch a URL from the message, trust an unverified account selector or expose BitGo Express. Isolate key lookup from signing credentials and rate-limit authentication failures. The receiver can read allowed bindings and call a narrowly authorized inbox insert routine. Run it with a dedicated database role and a pinned schema search path. Revoke public access to the routine and direct table writes from the HTTP role. It cannot edit subscriptions, create wallets, credit accounts, sign or release payments.
+
+### Circle Wallet notifications
+
+Register once per Circle developer account and environment with its server-side bearer credential. Use the actual public endpoint in place of the example. A single `transactions.*` subscription covers both directions. No per-wallet, wallet-set, asset or round registration is required at Circle.
+
+```http
+POST https://api.circle.com/v2/notifications/subscriptions
+Content-Type: application/json
+Authorization: Bearer <environment-api-key>
+
+{"endpoint":"https://api.example.com/webhooks/circle","notificationTypes":["transactions.*"]}
+```
+
+Record `data.id` as the subscription reference, confirm `enabled` and expand the wildcard to `transactions.inbound` and `transactions.outbound` in the local topic allowlist. Verify coverage for wallets created **after** registration and each enabled network, native currency, contract and mint. Check token monitoring configuration. Keep uncovered movements discoverable through [shared history](#shared-transfer-discovery). A subscription alone cannot establish support for an asset.
+
+Example of the fields used for a 5 USDC inbound notification on Base, with identifiers abbreviated.
+
+```json
+{
+  "subscriptionId": "subscription-uuid",
+  "notificationId": "event-uuid",
+  "notificationType": "transactions.inbound",
+  "notification": {
+    "id": "transaction-uuid",
+    "walletId": "wallet-uuid",
+    "blockchain": "BASE",
+    "tokenId": "token-uuid",
+    "amounts": ["5"],
+    "sourceAddress": "0xSender",
+    "destinationAddress": "0xSeat",
+    "txHash": "0xTransaction",
+    "state": "COMPLETE"
+  }
+}
+```
+
+1. Require `X-Circle-Key-Id` and `X-Circle-Signature`. Validate the key ID as a UUID. On a cache miss fetch `GET https://api.circle.com/v2/notifications/publicKey/{keyId}` with the Wallets credential through a restricted client. Match `data.id`, require `ECDSA_SHA_256`, base64-decode `data.publicKey` and parse the DER public key with `x509.ParsePKIXPublicKey`. Require an ECDSA key. Cache by environment, provider and key ID. Coalesce bounded lookups on rotation and never accept an unknown key on error.
+2. Base64-decode the signature and call `ecdsa.VerifyASN1` on the SHA-256 digest of the exact body. Decode the verified v2 envelope, match `subscriptionId` and topic, and validate network and account against the deployment. `notificationId` is the stable delivery identity across retries. `notification.id` identifies a transaction that may generate several events.
+3. Use `transactions.inbound` for receipts and `transactions.outbound` for operation updates. Resolve missing fields via `GET /v1/w3s/transactions/{id}` on the approved account. Preserve `refId`, `outboundTransactionId`, `txHash` and `userOpHash` where present. Parse decimal amount strings exactly with the verified asset scale. In the example 5 USDC is 5,000,000 base units. Both `CONFIRMED` and `COMPLETE` trigger verification. A late earlier state cannot undo confirmed evidence. Investigate failed and cancelled operations through the original request before any retry.
+
+### BitGo Bitcoin notifications
+
+Use the test API on `app.bitgo-test.com` with `tbtc4` and the production API on `app.bitgo.com` with `btc`, over HTTPS. Use authenticated BitGo requests under the correct account. Separate subscription administration from the receiver and from the Bitcoin signer.
+
+1. Create the signing secret through `POST /api/v2/webhook/secret` with exactly one of `organizationId` or `enterpriseId` for the applicable scope. Retain it in the restricted secret store. Creating another secret rotates the old one. Coordinate rotations across affected hooks and test in-flight deliveries.
+2. Prefer one organization `transfer` webhook for incoming and outgoing payments. Registration requires an organization manager with `wallet_manage_all` or `enterprise_manage_all`. Verify the actual organizations, permitted enterprises and coverage of freshly generated wallets on Testnet4. The enterprise webhook endpoint for banking events does not provide this transfer subscription.
+3. Register a separate `block` webhook for the coin to wake the Bitcoin history reader. Subscribe to `pendingapproval` for approval changes where applicable. For a wallet-specific integration, `transactionRemoved` can prompt a check for conflicting or removed transfers. Treat stuck transactions as an aged-operation alarm on BTC. BitGo does not document `stuckTx` support for Bitcoin.
+
+Example production request bodies, with an illustrative receiver host.
+
+```http
+POST /api/v2/organization/{organizationId}/webhook
+Content-Type: application/json
+
+{"type":"transfer","coin":"btc","url":"https://api.example.com/webhooks/bitgo","numConfirmations":0,"listenToFailureStates":true}
+```
+
+```http
+POST /api/v2/btc/webhooks
+Content-Type: application/json
+
+{"type":"block","url":"https://api.example.com/webhooks/bitgo","numConfirmations":1}
+```
+
+If organization coverage is unavailable, register `POST /api/v2/{coin}/wallet/{walletId}/webhooks` for each affected wallet at provisioning, using the transfer options above with the coin in the path. Track the returned webhook IDs and budget the extra calls. Reuse that registration throughout the wallet's lifetime. With wallet transfers, `numConfirmations=0` requests first sight and confirmation updates. A positive threshold such as 1, 3 or 6 delays the notification. Keep `listenToFailureStates` enabled to catch failed or removed transfers. A mempool observation is provisional. The signed confirmation depth always controls credit.
+
+Require `X-Signature-SHA256`. Use the scoped webhook secret and a tested HMAC-SHA256 verifier on the original payload with constant-time comparison. Validate the exact key and signature encoding against real test deliveries. The provider verification option is `POST /api/v2/webhook/{webhookId}/verify` with `signature` from the header and `notificationPayload` as the original JSON string. Require `isValid=true` and the expected webhook ID. The remote check requires an enterprise or organization administrator with `user_manage` or `enterprise_manage_all`. Run it in an isolated client and budget the extra call. Never accept unsigned data. Verify each hook type separately. If authenticated block callbacks are unavailable, use the periodic Bitcoin reader.
+
+Match the webhook reference, topic, coin, scope and any wallet, enterprise and organization IDs to the binding. Keep test simulations outside live processing.
+
+In the BitGo adapter distinguish `webhook` (subscription), `wallet` (provider wallet), `transfer` (transfer reference) and `hash` (transaction or block hash). For `notification_id` encode the webhook ID and signed notification `id` or stable signed `idempotencyKey` as a length-delimited pair with a key-type prefix. Verify field availability on actual deliveries. Preserve the `idempotency-key` header for correlation. An unsigned header alone cannot establish uniqueness. If no stable signed delivery ID is available, namespace the verified payload digest by webhook ID. Never deduplicate all updates by transfer ID or transaction hash.
+
+Fetch the transfer using `GET /api/v2/{coin}/wallet/{walletId}/transfer/{transferId}` under the expected account, then independently check transaction outputs and the active chain. A block event schedules catch-up from the saved cursor even if heights arrive out of order.
+
+### Acknowledgment and retries
+
+Circle delivers at least once and can deliver events out of order. Treat both providers as sources of duplicate, delayed, reordered and missing events. **Commit the authenticated notification itself as the work item before sending HTTP `200 OK`.** No volatile queue, transaction lookup, confirmation wait or downstream payment action belongs between commit and acknowledgment.
+
+```text
+receive(path, headers, boundedRawBody)
+  authenticate with the configured provider, validate binding and parse envelope
+  derive provider_id, subscription_ref, notification_id, topic and raw SHA-256
+  encrypt original evidence and verified metadata for restricted replay
+  begin
+    recheck and lock the allowed subscription for shared read
+    insert webhook_notifications with state queued
+      on conflict (provider_id, notification_id) do nothing returning id
+    if no row returned
+      read the committed original in a new statement
+      if binding, topic or digest differ, record the conflicting evidence for review
+  commit
+  return 200
+```
+
+An identical retry gets `200` even if work is still queued, leased or completed. Never reset its lease or reapply its effects. With different evidence under one ID, retain the original, quarantine the variant durably, alert and reconcile independently. Distinct IDs can refer to the same movement. The [transfer key](#collection-windows-and-finality) and the original operation ID prevent duplicate credits, refunds, expenses or submission. If a provider changes delivery metadata between attempts, resolve the difference against the authenticated resource.
+
+| Failure point | Receiver and recovery behavior |
+| --- | --- |
+| Invalid signature, malformed or oversized envelope, wrong scope or environment | Reject with the appropriate `4xx`, record a sanitized reason and do no financial work. Treat a temporary verifier failure separately. |
+| Verification service unavailable, receiver overloaded, database unavailable, rollback or uncertain commit | Return `503` if possible. A lost connection or reboot can also cause redelivery. Acknowledge only after confirming durable receipt. |
+| Commit succeeds but the response is lost | The unique delivery key absorbs retries across replicas. |
+| Process dies after acknowledgment | Another worker claims queued work or reclaims an expired lease. No provider retry is needed. |
+| Provider is delayed, disabled or stops retrying | Recover in-scope activity from [shared transfer discovery](#shared-transfer-discovery) and check unresolved outbound operations by their original references. |
+
+Circle treats `2xx` as success. A timeout, connection failure or unsuccessful response can trigger another attempt. Assume neither a fixed retry schedule nor unlimited retention. Operators can inspect and resend notifications in Circle Console **Webhook Logs**. BitGo expects `200 OK` and documents up to seven further attempts with delays of 1, 5, 10, 30, 60, 120 and 240 minutes. These are delivery retries. After acknowledgment the inbox worker owns retries.
+
+### Processing notifications
+
+Claim a bounded batch from the [inbox](#webhook-subscriptions-and-inbox) and commit the lease before remote reads. Verify the stored digest, binding and original environment. A subscription replaced after receipt preserves the accepted work. On suspected compromise, hold affected items and recover through independent evidence. Normalize the identifiers needed to locate a transaction, wallet, block or operation. Record what each event triggered. The delivery ID, the provider transaction ID and the canonical movement key have different lifetimes. Use the delivery ID for receiving retries, the transaction ID for provider lookup and the movement key for financial deduplication.
+
+| Notification | Lookup and durable action |
+| --- | --- |
+| Circle inbound or BitGo receive | Match `(provider_id, provider_ref)` in `wallet_provisioning` using the provider wallet ID. Check the network, exact asset and assigned destination, including token account. For `round` resolve `round_wallets` and the seat. For `subscription` resolve `judge_subscription_wallets` and the applicable invoice. Queue the specific range for verification. |
+| Circle outbound or BitGo send, approval or removal | Find the original operation by provider, wallet, transaction or transfer ID and available `refId`. Refresh the pinned operation, including consolidation, award, judge compensation, maintenance, refund, funding or approval. Validate each batch output. An unknown, failed, dropped or replaced send requires [reconciliation](#durable-provider-operations) before considering another spend. |
+| Operating wallet, treasury receipt or swap | Match the operating purpose or the separate `treasury_wallets` registry and committed transfer or order. Check both sides of internal transfers. Reconcile fees once. Only confirmed maintenance from completed rounds enters saleable inventory. |
+| Bitcoin block | Schedule bounded replay from the last covered height, including intervening blocks. Recheck depth, block references and reserved outputs. A removed transfer or conflicting block requires [incident handling](#incident-response). |
+
+For an unconfirmed observation, retain the reference and show at most provisional status. Keep the item queued with backoff until verification or durable handoff. A later confirmation can finish the work first. Recheck committed evidence before another remote query. Fetch enough authoritative detail to locate the canonical movement. An inbound webhook can start verification before the next shared range is ready. Complete earlier gaps before credit. When a reference is missing, temporarily unknown during provisioning, ambiguous across registries or inconsistent with a destination, retry lookup or hold for review. Preserve unsupported assets for reconciliation. Never guess from a ticker, amount or sender.
+
+Commit the resulting job or verified transition and the inbox completion together. Follow the [parent lock order](#one-command-one-result), lock the notification last and check lease ownership, generation and expiry again. If the fence fails, roll back all effects. A handoff to `inbound_scan_jobs` is complete when durable work for the same wallet and range exists. For outbound work persist the reconciliation result or an earlier check on the original operation without resetting submission state. For a block hint wake the reader and keep the inbox item due until the shared cursor covers the verified height or the evidence resolves the hint as obsolete. Keep unhandled notifications pending or explicitly held. Never regress state on an older event.
+
+For example, a contributor's Base payment is included at 12:00:15 during a reboot. The signed cutoff is 12:00:30 and the callback arrives at 12:01:15. Verify the canonical block timestamp, finality and other terms. The payment is timely even if the shared reader discovered it first. Credit it once. A payment included exactly at the exclusive cutoff is late even if the sender submitted it earlier.
 
 ### Network-specific rules
 
@@ -1564,29 +1718,35 @@ Normalize 32-byte transaction hashes to lowercase prefixed hex, using Bitcoin's 
 * **NEAR (future).** Apply the same time window using the block timestamp of the executing receipt that credits the destination. Cover all applicable shards through the finalized cutoff and resolve pending receipt effects for credits in that interval.
 * **Solana and Bitcoin.** Sign a future `[first_position, end_position)` interval in slots or block heights. Only Bitcoin requires `confirmations`. Solana uses slots because block time is an estimate. Before opening collection, obtain a fresh tip outside the round lock and require it to be below the start. Cancel a missed window. Only instruct payment after both signatures and when the next position can qualify. Scan through `end_position - 1` at the required finality. For skipped Solana slots require evidence of the skip against finalized history. An unavailable block is a gap, never proof of a skip. Store the last produced block reference with the covered slot watermark.
 
-### Discovering transfers after closure
+### Shared transfer discovery
 
-Keep a permanent index of receiving destinations and process new transfers once per network or provider account. **Never schedule recurring balance or history calls for every closed wallet.** Retiring a wallet removes it from routine collection polling and leaves its address, provider mapping, signed instructions and ability to return funds intact.
+Use **one replayable history per network and source partition** for active and retired destinations. Webhooks provide low latency. Continuous checkpoints and periodic reconciliation protect against missing events. Do not run a recurring balance or history request for each active round wallet, unpaid subscription or retired address. New blocks and slots, delivered events, matched destinations, registrations, deadlines and actual gaps drive work. An idle address creates no routine API request.
 
-For example, after settlement a sponsor sends 3 USDC to a former Base deposit address. A new transfer record contains the network, token contract, recipient, amount and event position. Look up the recipient in `wallet_addresses` on that network. A match identifies the original wallet, round and seat. Verify the transfer and finality, recognize it as a separate receipt, and [return it](#tracking-every-transfer) to that seat's signed refund address. No other closed wallet needs to be queried. A repeated notification for this event creates no second payment.
+**Choose a complete source.** Prefer account-level history or an indexer that can replay all relevant movements in order. For EVM include successful native sends and token logs. For Solana include owner and token-account destinations and inner instructions. Verify support for each enabled transfer type, pagination, history retention, continuity, finality and reorganization detection. Supplement incomplete provider history with a node or indexer. Process ranges once and join recipients in batches. A time-filtered transaction list alone cannot prove an empty chain range.
 
-**Select a source with replay.** Prefer a provider account history or indexed transfer feed that can return activity for the registered destinations together, including retired wallets. Verify its coverage of each supported transfer type, finality, pagination, retained history and gaps before relying on it. Where necessary, use a chain reader or indexer that processes new block or slot ranges once and filters destinations in batches. A webhook can wake the worker. A webhook-only integration cannot prove coverage after downtime. Budget for feed volume and address registration. Processing a busy network locally can be expensive even when no deposit matches.
+For Bitcoin, after a block hint and on the periodic timer query `GET /api/v2/{coin}/transfer?enterpriseId={id}&height={height}` for each missing height and enterprise, using `btc` or `tbtc4`. Follow `nextBatchPrevId` as `prevId` to exhaustion for that height. Match every relevant output, including transactions paying both seats. Independently verify canonical blocks, inputs, scripts, amounts, output indexes and depth. Test indexing delay and completeness. If the enterprise view cannot prove coverage, use the Bitcoin reader to close the range. For 1,000 collecting rounds in one enterprise a quiet block can take one transfer page plus chain checks.
 
-1. **Register once.** In the transaction recording the verified address, enqueue a registration job, including for a late provisioning result. Register the destination with any filtered source, confirm coverage, then capture a finalized boundary and backfill that wallet from its earliest possible use through the boundary. Overlap live coverage with backfill. Handle a crash by repeating the registration idempotently. Keep the job until coverage and backfill are verified. For a round wallet record the source, wallet ID, covered boundary and evidence reference in `round_events.details` before acknowledging the job. Require proof for both seats before freezing terms. Never unsubscribe an address on retirement.
-2. **Read new activity.** Keep a durable `inbound_streams` cursor per network and source scope, including any partition. Use a fenced `singleton_leases` owner for each cursor. Read a bounded contiguous range following the saved position and verify its canonical predecessor. Complete every page, including all events in the last block or slot. If the source cannot prove completeness, stop at the last proven position, alert and recover the gap from retained history or an independent reader.
-3. **Match destinations.** Batch canonical destination keys and join to the existing partial indexes on `wallet_addresses` with `custody = 'platform'`. Look up `(network_id, address)` for EVM recipients, SOL owners and Bitcoin addresses decoded from output scripts. Use `(network_id, token_account)` for SPL and verify the owner. Keep retired rows eligible. Check the actual asset after the lookup so an unexpected asset at a known address goes to review. Apply the [network-specific rules](#network-specific-rules) to the evidence.
-4. **Commit discovery.** Under the lease and cursor locks, verify the generation and old position again. In one transaction enqueue an `inbound_scan_jobs` row per matched wallet and range, then advance the stream cursor with its canonical reference. Advance through a proven empty range without writing any wallet rows. A crash before commit replays the range. An expired source cursor requires a backfill from the last verified boundary. Never reset to the latest tip to clear a backlog.
-5. **Verify each match.** Claim due jobs with a short lease. Fetch evidence for the matched range only. For an active collection, complete any earlier gap in its ordered scan before crediting a transfer. For a terminal round, verify the matched range directly, even years after the previous payment. No replay of intervening empty wallet history is needed. Resolve or durably retain every observation before acknowledging the job under its generation. Repeated or overlapping ranges use the same unique transfer keys. Preserve unresolved work across retirement, provider changes and restarts.
+**Register and recover.**
 
-The stream cursor proves that matching work was durably queued. Only a wallet's contiguous `scan_checkpoints` entry can establish coverage for an underfunded close. A targeted range on a retired address never advances that checkpoint across a gap. Track stream lag, queued work age, missing registrations and unresolved receipts separately. Storage grows with the number of assigned addresses. Routine scans depend on active collections, new activity and gaps. No periodic job enumerates the retired address set.
+1. When saving a verified platform address, enqueue a registration job in the same transaction, including after late provisioning. Register with filtered sources, confirm coverage and capture a canonical finalized boundary. Backfill from earliest possible use through that boundary and overlap live coverage. If the stream has already advanced, cover any intervening range too. Lock the parent and wallet, then the stream rows in key order. Recheck the cursor and binding. If the stream moved beyond verified coverage, release locks and extend the backfill before retrying. Commit the verified [registration](#transfer-evidence-scan-progress-and-deposits) and initial checkpoint. Record source, wallet, boundary and evidence in `round_events.details` for a seat. Require both registrations before freezing round terms and the invoice wallet before use. Retry idempotently. Keep retired destinations registered.
+2. On startup, a periodic timer, an authenticated block notification or a detected gap, resume `inbound_streams` from the saved position under a fenced `singleton_leases` owner per source. Fetch bounded ranges outside locks, verify the canonical predecessor and finish every page including the last position. Stop at the last provably complete boundary on a gap, stale index, skipped page or unavailable block. Backfill from that boundary even if a provider pagination token expires.
+3. Batch canonical keys against `wallet_addresses` with `custody = 'platform'`. Match `(network_id, address)` for EVM, SOL owners and decoded Bitcoin scripts. Match `(network_id, token_account)` and verify the owner for SPL. Check the actual asset after destination lookup. Include late or unexpected assets and retired addresses.
+4. Lock the lease and cursor, check generation, expiry, source and prior position again. Commit `inbound_scan_jobs` for every matched wallet and range and advance the cursor atomically. Match against registrations visible at commit or cover any registration race with overlapping backfill. A proven empty range advances just the stream. A crash before commit replays the range. Duplicate jobs and repeated movements are harmless.
+5. Claim targeted work and verify matches using the same evidence path as webhooks. Persist classifications and any contiguous checkpoint advance before removing the job in the same fenced transaction. Retry incomplete evidence. For a closed wallet verify the matched range directly without traversing years of empty history. A 3 USDC payment to a retired Base address creates a separate return for the original seat. It never reopens the round. Retain the wallet mapping, original signed instructions and ability to return funds.
+
+**Prove coverage at a match or deadline.** A stream cursor records discovery. A wallet checkpoint records completed classification. Load the last contiguous wallet checkpoint before processing a match, closing a window or repairing a gap. Resolve the required canonical boundary using the pinned [finality policy](#collection-windows-and-finality). For an earlier unprocessed range, use the following procedure.
+
+* Reuse shared coverage only if registration was continuous across the gap, every required source reached the boundary, the history is canonical at the required depth and all matches through the boundary are classified. Under the parent and wallet locks, re-read committed cursors and check for any overlapping work including leased jobs, pending evidence and holds. Process matches in chain order. For overlapping jobs, serialize on the wallet, verify through the required boundary and consume only the ranges fully covered by this commit. Recheck lease fences. Order competing jobs by `(first_position, last_position, id)` and let the earliest job verify its prefix without waiting for a later redundant scan. Later work compares against the committed evidence and continues past the proven prefix. Never silently cross an unprocessed match.
+* Where those conditions fail, wait for catch-up or perform a bounded independent scan of the missing interval. A complete independent scan can establish the same evidence. Reconcile overlapping jobs idempotently. A missing webhook, zero balance, empty unverified page or elapsed wall clock cannot establish absence.
+* Write the wallet checkpoint with canonical position, reference and time where applicable, preserving the proof of coverage. Only advance through a contiguous verified prefix. A match on a retired address cannot jump a gap. If a stored reference no longer belongs to the active chain, hold affected decisions and recover from a proven common ancestor. Never erase a credited movement or repeat a payment on a branch change.
 
 ### Deposit attribution and refunds
 
-**Discover deposits.** Page active collections by `(collect_from, id)` and scan both wallets from their `scan_checkpoints` through the required finality boundary. Use [shared transfer discovery](#discovering-transfers-after-closure) from provisioning onward, including for funded, cancelled, completed, refunded and retired wallets. A webhook or a match can accelerate a scan. Neither can establish absence.
+**Discover deposits.** Process a [verified notification](#processing-notifications) or [shared history match](#shared-transfer-discovery) for the affected wallet. Separately select due collection windows by time or chain position. Reconcile both seats at an underfunded cutoff, including a seat already credited. Keep delayed finality checks scheduled. There is no recurring per-round provider sweep.
 
-**Observe and credit.** For each seat process its receiving address in a separate contiguous scan ordered by chain position, transaction order and event index. Lock the round and recheck its state and checkpoint before crediting. Match network, asset, unique destination (including token account), amount and window to the authorized seat. Record the sender where available. Credit the first qualifying movement in canonical order. Never sum partial deposits. Deduplicate repeated observations of the same event, queue distinct extra transfers for return and classify internal transfers, rent and fee funding separately. The second credit sets `funded_at` and `FUNDED`. Record evidence, classifications and checkpoint together. A single BTC transaction may pay both seats via two distinct outputs. Never credit an output twice.
+**Observe and credit.** For each seat classify the contiguous history in chain position, transaction order and event index order. Lock the round and recheck its state and checkpoint before crediting. Match network, asset, unique destination (including token account), amount and window to the authorized seat. Record the sender where available. Credit the first qualifying movement in canonical order. Never sum partial deposits. Deduplicate repeated observations of the same event, queue distinct extra transfers for return and classify internal transfers, rent and fee funding separately. The second credit sets `funded_at` and `FUNDED`. Record evidence, classifications and checkpoint together. A single BTC transaction may pay both seats via two distinct outputs. Never credit an output twice.
 
-**Close collection.** Stop issuing instructions at the signed cutoff. For an underfunded close, finish both contiguous scans through the cutoff, including eligible payments finalized later. A gap prevents that close. When the second qualifying transfer is verified, fund the round even if the finality delay has carried it beyond the decision deadline. In that case run timeout handling immediately. Never move the deadline to make a late decision valid.
+**Close collection.** Stop issuing instructions at the signed cutoff. For an underfunded close, require both contiguous wallet checkpoints through the cutoff, including eligible payments finalized later. A gap prevents that close. When the second qualifying transfer is verified, fund the round even if the finality delay has carried it beyond the decision deadline. In that case run timeout handling immediately. Never move the deadline to make a late decision valid.
 
 | Condition | Round outcome | Return obligation |
 | --- | --- | --- |
@@ -1603,7 +1763,7 @@ In a single transaction insert one `outcomes` row for the round, one submission 
 
 ### Tracking every transfer
 
-Separate round state from custody of each payment. On each distinct finalized external inflow to a round wallet write one `round_receipts` row, linked either to a qualifying `deposits` credit or to `transfer_exceptions`. Record the classification, credit or exception and scan checkpoint atomically under the round and wallet locks. Use the original transfer ID, never an amount, as the deduplication key. Pending evidence remains in the scanner until classified. A repeated log is the same receipt. Two equal payments with different event positions are separate liabilities.
+Separate round state from custody of each payment. On each distinct finalized external inflow to a round wallet write one `round_receipts` row, linked either to a qualifying `deposits` credit or to `transfer_exceptions`. Record the classification, credit or exception and any proven checkpoint advance atomically under the round and wallet locks. Use the original transfer ID, never an amount, as the deduplication key. Pending evidence remains in the scanner until classified. A repeated log is the same receipt. Two equal payments with different event positions are separate liabilities.
 
 For example, a seat owes 5 USDC. Its wallet receives 2 before collection opens, 5 during collection, another 5 during collection and 3 after settlement. Only the first in-window 5 enters the pool. Track separate returns of 2, 5 and 3 USDC to the seat's signed refund address. The last receipt creates a new return obligation without reopening the round or changing the winner.
 
@@ -1779,9 +1939,25 @@ In the [sizing example](#reference-price-schedule) ten Circle token calls plus o
 
 Roll up hourly counters daily. Show month-to-date use, remaining allowance, projected consumption at reset, likely exhaustion date and expected excess cost. Forecast fixed batches plus recent other traffic and newly active addresses per day. At 80% review endpoint use. At 90% or earlier projected exhaustion notify operators, defer optional work and budget overages. On repeated 429s back off with jitter, honor provider retry instructions and protect settlement capacity. Reconcile against dashboard totals using actual account periods. An upgrade requires an explicit decision.
 
+### Webhook operations and recovery
+
+Run receivers, inbox workers, independent history readers and deadline checks continuously across restarts. An in-memory signal can reduce pickup delay. Always look for due work in PostgreSQL on startup and periodically. Do not wait for the next webhook to drain a backlog. Read the latest canonical tip independently even during complete delivery silence.
+
+**Capacity.** At 10,000 collecting rounds, two wallet lookups per round every minute would require 1,200,000 requests per hour. Track remaining demand by new events, registrations, shared pages, gaps, unresolved operations and deadlines. Enforce bounded batches and concurrency per provider account and network across replicas. Reserve capacity for settlement, returns, deadline evidence and replay. Coalesce repeated key requests and range work. Back off on throttling. A backlog cannot relax signature, deadline or finality checks.
+
+* Use the verified account limits. Circle Wallets planning defaults are 20 GETs and 5 POSTs per second, with 10 per second for wallet creation and the transfer and contract execution fee estimates. Measure actual sharing across credentials and routes. Count BitGo verification, lookup and pagination requests against its authenticated user budget.
+* Count inbound attempts separately from metered outbound API requests. Record authentication failures, unknown bindings, acknowledgment latency and status, exact duplicates, conflicting deliveries, queue depth and age, reclaimed leases, review backlog, registration gaps, latest verified position versus tip, unresolved sends and overdue cutoffs. Aggregate by deployment, provider, network and bounded reason. Keep addresses, identifiers, raw bodies, secrets and signatures out of labels and general logs.
+* Configure replay frequency, maximum source lag, retry bounds, lease length, per-worker batch size, processing timeout and maximum queue age against measured latency, source retention and cutoff requirements. Require positive finite values and enough throughput to recover after a deployment. Measure fetching, checking and finalizing separately. Alert on lost coverage even when no HTTP errors are visible.
+
+**After an outage.** Resume leases, drain the inbox, replay canonical ranges from the last committed cursors with overlap and query outstanding payments and swaps by original references. Prioritize expired collection and invoice windows. Finish both wallet checkpoints before an underfunded close. Reconcile billed charges separately. A manual resend enters the same authenticated path. Never move a cutoff, generate a new spend ID or fast-forward history to reduce lag.
+
+Monitor provider subscription status as well as local delivery failures. BitGo can suspend a hook after 500 consecutive failures or more than 100 consecutive failures in seven days. Ten non-retryable `4xx` responses in an hour can block every hook sharing the URL. Investigate signature configuration, routing and capacity immediately. Restore URL access, replace a suspended hook by deleting and recreating it at BitGo, bind its new ID and verify the subscription. Preserve the old local evidence. Reconcile every affected scope across the gap. For Circle verify the subscription is enabled and inspect delivery attempts in Webhook Logs.
+
+On a compromised verifier, disable the affected binding, rotate credentials, isolate suspect observations and compare them with independent history. Keep safe payments and catch-up running. If the route can no longer prove complete coverage, pause new admissions on it and defer decisions that require the missing evidence. Resume only after validating delivery, clearing gaps and confirming that old and newly assigned wallets are covered.
+
 ### Expenses and reconciliation
 
-1. Authenticate callbacks using the provider's verified webhook procedure, check environment and account, deduplicate delivery IDs and retain restricted evidence. For Circle treat `transactions.outbound` as a signal for reconciliation and correlate `refId` to the local operation. For BitGo use wallet and transfer notifications as hints, fetch status by the pinned wallet and transfer references, and rescan Bitcoin outputs independently. Recover missed callbacks by polling. Verify wallet and chain. Never authorize a spend or mark a payout final from a callback alone.
+1. Process [authenticated notifications](#processing-notifications) and targeted checks of unresolved operations through the same reconciliation handler. Fetch missing state by the pinned provider, account, wallet and operation or transfer ID. Confirm effects on chain before finalizing a payout. Delayed expense reporting cannot delay a verified payment.
 2. Upsert one `transaction_expenses` row per provider account and charged operation, including charged failures, deployments, refunds, top-ups, approvals and swaps. Keep distinct provider IDs for distinct charges on the same submission. Associate payment purpose and round via `payment_submissions` when present. For Circle capture `outboundTransactionId`, `walletId`, `blockchain`, `txHash`, `userOpHash`, native `networkFee`, `networkFeeInUSD`, sponsorship, taxes and timestamps. For future application broadcasts use a stable network-qualified movement or transaction charge ID, the journal and verified node receipts. Do not wait for Circle to observe an externally broadcast transaction. Convert units exactly. For Circle reconcile missing data with `GET /v1/w3s/transactions/{id}` and independent receipts. For BitGo retain wallet and provider references, inputs and outputs and one actual fee per confirmed transaction in [Bitcoin spend records](#bitcoin-input-reservations). Reconcile service charges separately against invoices. Exclude deducted BTC miner fees from `transaction_expenses` and invoice adjustments. Maintenance is already net of success costs, and refunds bear their own costs.
 3. A bundled smart account transaction can contain several user operations. Use `eth_getUserOperationReceipt` where supported for `actualGasUsed`, `actualGasCost`, paymaster and success. Never assign the entire bundle cost to each operation. Record the effective price per gas in native base units and the separately charged data fee, if present. Compare estimates, observed provider fields and invoices. An absent fee remains unknown. Zero requires evidence. Preserve charged failures even if their logical payment eventually succeeds.
 4. Record subscriptions, overages, wallet infrastructure, gas sponsorship, exchange and infrastructure bills in `provider_expenses` with period and invoice line references. Use `wallet_provisioning.provisioned_at` for creation statistics and a separate monthly active set for billing. No per-wallet expense table is needed.
@@ -1813,7 +1989,8 @@ Collect transaction data from day one. Defer a dedicated `round_financials` view
 | Code change, new restriction or contradictory chain history | Disable affected admissions, keep observing, stop unsafe sends and preserve disputed evidence | Revalidated implementation, continuous canonical history and reconciled wallet balances |
 | Billing, budget or sponsorship failure | Suspend new commitments and discretionary trades. Prioritize pending obligations. | Restored policy and limits or authorized tested emergency funding for the same wallets |
 | Lost response or worker lease | Keep original IDs and reservations. Query before any retry. | Definitive provider result and verified chain effects or proof of non-execution |
-| BitGo signing or recovery failure | Pause new Bitcoin admissions and unsafe signatures. Keep scanning both wallets and preserve input reservations. | Confirmed key access, policy status, recovery evidence and reconciled provider and chain histories |
+| Delivery outage, disabled hook, verification failures or inbox lag | Follow [webhook recovery](#webhook-operations-and-recovery). Keep shared history running and hold affected cutoffs with unproven coverage. | Verified subscriptions, independently reconciled gaps and healthy worker leases |
+| BitGo signing or recovery failure | Pause new Bitcoin admissions and unsafe signatures. Keep shared monitoring running and preserve input reservations. | Confirmed key access, policy status, recovery evidence and reconciled provider and chain histories |
 | Bitcoin chain reorganization or spent input conflict | Stop affected spends. Recheck the common ancestor, both seat histories, reserved outpoints, pending transactions and any dependent payout. | Verified canonical outpoints at signed depth and an audited resolution of every affected operation |
 | Missing judge or unsafe destination | Commit refunds on decision timeout. Hold unsafe sends, preserve evidence and escalate. | Verified return or recovery of an already committed award |
 | Excess treasury exposure | Stop adding risk on the affected route. Retain inventory. | Reconciled holdings, tested liquidity and acceptable limits |
@@ -1840,6 +2017,7 @@ Run the `sql` blocks below in order in an empty UTF-8 PostgreSQL 15+ database. T
 | [Pairing](#lobbies-membership-history-and-matches) | Lobby memberships → match seats → endorsements |
 | [Provisioning](#rounds-wallets-and-authorizations) | Round → two seat wallets → seat instructions → signed terms |
 | [Capacity](#operating-capacity-and-reservations) | Shared limits, outstanding claims and direct funding |
+| [Webhooks](#webhook-subscriptions-and-inbox) | Approved account bindings → authenticated notifications, expiring leases and conflict evidence |
 | [Evidence](#transfer-evidence-scan-progress-and-deposits) | Asset-specific transfers → receipts, deposits and independent returns |
 | [Subscription payments](#subscription-payments) | Dedicated receiving wallet → pending request → paid period |
 | [Settlement](#decisions-exclusive-outcomes-and-payments) | Judge decision or refund → outcome → submissions, fee observations and payouts |
@@ -1861,9 +2039,11 @@ Use the following filters and ordering for common reads. Include the state predi
 | Browse proposals and memberships | Use `proposals_by_owner` for newest first and `my_memberships` for current seats. Filter out ended memberships on public queries. |
 | Verify an offer | Read the last completed result for each candidate route via `latest_verification`. Compare active policy, expiry and exact units in `admissible_routes`. Use `latest_eligibility` and `price_history`. |
 | Resume a contributor's rounds | Filter `match_participants` by `identity_id` and join `rounds` on `match_id`. The unique key `(identity_id, match_id)` supports this lookup. The primary key `(match_id, seat)` supports reading both seats. |
-| Discover round wallets to scan | Page `state = 'collecting'` by `(collect_from, id)` using `collecting_rounds`. Read new ranges from `inbound_streams`, match via `unique_collection_address` and `unique_collection_account`, and claim due `inbound_scan_jobs`. Look up outstanding receipts and due return reviews independently. |
+| Claim callback work | Resolve `webhook_subscriptions` by provider and returned ID. Use `due_webhooks` for claims and expired leases, `held_webhooks` for review. Match the provider wallet reference through the two scoped unique keys on provisioning and treasury. |
+| Discover payments | Read new ranges from `inbound_streams`, match via `unique_collection_address` and `unique_collection_account`, and claim `due_inbound_scans`. Use the registration and scan job keys to check individual wallets. Look up outstanding receipts and due return reviews independently. |
+| Close collections | Select only `collecting` rounds due by `funding_cutoff` or `position_cutoff` for the relevant network and policy. Revisit gaps with backoff. Use `collecting_rounds` for local diagnostics or bounded recovery. Never translate the active list into a recurring wallet API sweep. |
 | Find judging work | Use `rounds_by_judge` for public history, `judge_queue` for a signer's funded and in-progress rounds. Use `internal_judging_queue` for unfinished jobs ordered by `(next_attempt_at, round_id)` and recheck leases under lock. |
-| Read subscriptions or check a renewal | Use `subscriptions_by_judge` for history ordered by newest first. Restrict the overlap check to the same judge and wallet. Use `subscriptions_to_scan` for pending payment discovery. |
+| Read subscriptions or check a renewal | Use `subscriptions_by_judge` for history ordered by newest first. Restrict the overlap check to the same judge and wallet. Use `pending_invoice_wallet` for inbound matches and `subscriptions_to_scan` or `subscription_position_cutoff` for due deadlines. |
 | Read spending reports and audit history | Use `reports_by_round` for one round in `(published_at, id)` order. The event tables use their primary keys to read versions for a lobby or round. |
 
 Use `treasury_fifo` and `allocated_receipts` to select available units. Poll `due_conversions` for nonterminal orders. Resolve provider charges by account and transaction ID before using `invoice_matches`. Test the [daily and monthly views](#daily-and-monthly-reporting-views) with both missing and reconciled values.
@@ -2899,6 +3079,7 @@ CREATE TABLE wallet_provisioning (
     CHECK ((state = 'succeeded') = (provisioned_at IS NOT NULL)),
     CHECK (provisioned_at >= created_at),
     UNIQUE (provider_id, provider_ref),
+    UNIQUE (wallet_id, network_id),
     UNIQUE (wallet_id, purpose),
     UNIQUE (wallet_id, provider_asset_id, purpose),
     FOREIGN KEY (wallet_id, asset_id, custody) REFERENCES wallets (id, asset_id, custody),
@@ -3649,11 +3830,121 @@ CREATE TABLE operating_transfers (
 
 Hold the round lock before changing its claim. Lock all required `fee_budgets` rows in scope order. Recompute `capacity − consumed − sum(remaining)` for unreleased rows in a **new** statement. An increase may use only available capacity. Do not double-charge an existing reservation when resizing it. Reconcile unknown operations before releasing their portion. A capacity reduction below current obligations raises an incident. Period rollover resets measured consumption only after recording it and preserves outstanding claims. Log every change and the original estimate in the audit trail. Verify operating source purpose, fee asset, custody, limits and destination separately, including for recovery from a retired wallet.
 
+### Webhook subscriptions and inbox
+
+The [receiver](#webhook-delivery) and workers share a durable inbox. One database serves one deployment. Bind each provider ID to one account in that environment. Register a Circle subscription with its account scope and no network filter. A BitGo subscription pins the coin's network and the organization, wallet or block scope. Keep the permitted enterprises and the secret or public-key lookup configuration behind the versioned `verifier_ref`. Only deployment administrators can change bindings. Disable retired bindings and retain their IDs for audit.
+
+```sql
+CREATE TABLE webhook_subscriptions (
+    provider_id      uuid NOT NULL REFERENCES providers,
+    subscription_ref signed_text NOT NULL,
+    scope_kind       text NOT NULL CHECK (scope_kind IN ('account','organization','wallet','block')),
+    scope_ref        signed_text NOT NULL,
+    network_id       uuid REFERENCES networks,
+    topics           text[] NOT NULL CHECK (cardinality(topics) > 0 AND array_position(topics, NULL) IS NULL),
+    verifier_ref     signed_text NOT NULL,
+    enabled          boolean NOT NULL DEFAULT false,
+    registered_at    timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (provider_id, subscription_ref),
+    CHECK ((scope_kind = 'account') = (network_id IS NULL))
+);
+CREATE TRIGGER fixed_webhook_binding BEFORE UPDATE ON webhook_subscriptions
+    FOR EACH ROW EXECUTE FUNCTION guard_registry_identity('enabled','verifier_ref');
+
+CREATE TABLE webhook_notifications (
+    id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    provider_id      uuid NOT NULL,
+    subscription_ref signed_text NOT NULL,
+    notification_id  signed_text NOT NULL,
+    topic            signed_text NOT NULL,
+    body_digest      hash32 NOT NULL,
+    verifier_ref     signed_text NOT NULL,
+    evidence         signed_bytes NOT NULL,
+    received_at      timestamptz NOT NULL DEFAULT clock_timestamp(),
+    state            text NOT NULL DEFAULT 'queued'
+                     CHECK (state IN ('queued','processing','held','done')),
+    generation       bigint NOT NULL DEFAULT 0 CHECK (generation >= 0),
+    next_attempt_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
+    lease_owner      uuid,
+    lease_until      timestamptz,
+    last_error       signed_text,
+    result_ref       signed_text,
+    processed_at     timestamptz,
+    UNIQUE (provider_id, notification_id),
+    FOREIGN KEY (provider_id, subscription_ref)
+        REFERENCES webhook_subscriptions (provider_id, subscription_ref),
+    CHECK ((state = 'processing') = (lease_owner IS NOT NULL)),
+    CHECK ((state = 'processing') = (lease_until IS NOT NULL)),
+    CHECK (lease_until IS NULL OR
+           (generation > 0 AND isfinite(lease_until) AND next_attempt_at = lease_until)),
+    CHECK (state <> 'held' OR last_error IS NOT NULL),
+    CHECK ((state = 'done') = (processed_at IS NOT NULL)),
+    CHECK ((state = 'done') = (result_ref IS NOT NULL))
+);
+CREATE INDEX due_webhooks ON webhook_notifications (next_attempt_at, id)
+    WHERE state IN ('queued','processing');
+CREATE INDEX held_webhooks ON webhook_notifications (received_at, id)
+    WHERE state = 'held';
+CREATE TRIGGER fixed_webhook_evidence BEFORE UPDATE ON webhook_notifications
+    FOR EACH ROW EXECUTE FUNCTION guard_registry_identity(
+        'state','generation','next_attempt_at','lease_owner','lease_until',
+        'last_error','result_ref','processed_at');
+CREATE TRIGGER retain_webhook BEFORE DELETE ON webhook_notifications
+    FOR EACH ROW EXECUTE FUNCTION reject_history_edit();
+
+CREATE TABLE webhook_conflicts (
+    original_id      bigint NOT NULL REFERENCES webhook_notifications,
+    subscription_ref signed_text NOT NULL,
+    body_digest      hash32 NOT NULL,
+    evidence         signed_bytes NOT NULL,
+    received_at      timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (original_id, subscription_ref, body_digest)
+);
+CREATE TRIGGER retain_webhook_conflict BEFORE UPDATE OR DELETE ON webhook_conflicts
+    FOR EACH ROW EXECUTE FUNCTION reject_history_edit();
+```
+
+Store the SHA-256 of the exact body as lowercase `0x` hex. `evidence` is an authenticated encrypted envelope containing the original body, required signature metadata, verification result and key version. Bind the envelope to its provider and delivery identity. Keep secrets out of rows, application logs and traces. Restrict and audit decryption. Preserve the immutable delivery key, accepted evidence and resolution under the deployment's financial retention policy. Retain unresolved items through recovery. Insert new rows only in `queued` state and with the bound verifier revision. Record collisions with `ON CONFLICT DO NOTHING` on the variant key. Include topic and verifier revision in that evidence.
+
+The following parameterized claim uses a fresh worker UUID, a positive bounded lease interval and a positive batch size. Treat `generation` as the claim count and fencing token. A processing row becomes eligible again exactly at its lease deadline. The same partial index covers new work and expired leases.
+
+```postgresql
+WITH due AS (
+    SELECT id FROM webhook_notifications
+    WHERE state IN ('queued','processing') AND next_attempt_at <= statement_timestamp()
+    ORDER BY next_attempt_at, id
+    LIMIT $3 FOR UPDATE SKIP LOCKED
+)
+UPDATE webhook_notifications AS n
+SET state = 'processing', generation = n.generation + 1, lease_owner = $1,
+    lease_until = statement_timestamp() + $2::interval,
+    next_attempt_at = statement_timestamp() + $2::interval
+FROM due WHERE n.id = due.id
+RETURNING n.*;
+```
+
+Run the completion statement last in the transaction that persists the result or downstream work. Bind `$4` to a durable evidence or job reference, including the wallet and range for a coalesced scan. Require exactly one returned row.
+
+```postgresql
+UPDATE webhook_notifications
+SET state = 'done', processed_at = clock_timestamp(), result_ref = $4,
+    lease_owner = NULL, lease_until = NULL, last_error = NULL
+WHERE id = $1 AND state = 'processing' AND lease_owner = $2
+  AND generation = $3 AND lease_until > clock_timestamp()
+RETURNING id;
+```
+
+Use the same fence for renewals and failures. Renew both timestamps together. For transient errors clear both lease fields, set `queued` with a future `next_attempt_at` using capped exponential backoff and jitter, and retain a sanitized error code. For unresolved conflicts or an exhausted configured retry budget use `held` with a reason and an assigned operator alert. Review held work independently. Audit requeue actions, preserve generation and retry the original item. Restrict these transitions to the worker and reviewed recovery routines. A completed delivery cannot authorize another effect.
+
+[Schema index](#13-postgresql-schema) · [Contents](#contents)
+
 ### Transfer evidence, scan progress and deposits
 
-Store each finalized movement once. Classify `origin` from platform operation IDs and independently decoded evidence before recording the movement. A sponsor's payment is `external`. Platform operating funds, treasury movements, consolidation and payouts are ineligible for deposit or subscription credit even if the amount and destination match. If classification remains uncertain, hold the observation for reconciliation and keep the wallet checkpoint behind it. The adapter validates each canonical network transaction ID and event position and stores the decoded proof and locator in `evidence`. For SPL, sender and recipient are owners, with actual token accounts in separate fields. Depth applies only to Bitcoin. A wallet checkpoint covers one contiguous finalized scan of one receiving wallet. Record the block height, slot or ledger version and canonical reference, with time when available. Begin before the wallet's earliest possible payment. Keep pending observations separate and reconcile contradictory history before advancing.
+Store each finalized movement once. Classify `origin` from platform operation IDs and independently decoded evidence before recording the movement. A sponsor's payment is `external`. Platform operating funds, treasury movements, consolidation and payouts are ineligible for deposit or subscription credit even if the amount and destination match. If classification remains uncertain, hold the observation for reconciliation and keep the wallet checkpoint behind it. The adapter validates each canonical network transaction ID and event position and stores the decoded proof and locator in `evidence`. For SPL, sender and recipient are owners, with actual token accounts in separate fields. Depth applies only to Bitcoin. A wallet checkpoint identifies the contiguous, finalized history proven for one receiving wallet. Record the block height, slot or ledger version and canonical reference, with time when available. Begin before the wallet's earliest possible payment. Keep pending observations separate and reconcile contradictory history before advancing.
 
-For [shared discovery](#discovering-transfers-after-closure), assign a stable `source_key` per account or indexer, partition and coverage definition. Initialize each stream at a verified boundary and backfill any earlier uncovered history. Both ends of a queued range are inclusive. Null bounds mean register and backfill the destination. Workers select due jobs with `FOR UPDATE SKIP LOCKED`, increment the generation and set the lease before releasing the lock. On success delete the job only if the generation and unexpired lease still match. Retry with backoff on failure. Keep transfer deduplication independent of queue retention.
+For [shared discovery](#shared-transfer-discovery), assign a stable `source_key` per account or indexer, partition and coverage definition. Initialize each stream at a verified boundary and backfill earlier uncovered history. `inbound_registrations` records the verified initial overlap per wallet and source. Bind `proof_ref` to retained evidence of the range, canonical block or slot, applicable confirmation policy, complete pagination and classification. A change in coverage or re-registration after a gap requires a new source revision and overlapping proof. Keep a history of the proofs used at closure. An earlier source's cursor cannot vouch for a new registration.
+
+Both ends of a queued range are inclusive. Two null bounds mean register and backfill the destination. Enqueue with `ON CONFLICT (wallet_id, first_position, last_position) DO NOTHING`. A concurrent worker handling the same complete immutable range covers both requests. Use `FOR UPDATE SKIP LOCKED` for due rows with absent or expired leases. Increment generation and lease the job before releasing the lock. On success delete only that job ID with the same generation and a live lease. Roll back the result if the delete fails. Retry with backoff on failure. Transfer deduplication survives queue cleanup.
 
 ```sql
 CREATE TABLE finalized_transfers (
@@ -3707,7 +3998,8 @@ CREATE TABLE scan_checkpoints (
     wallet_id       uuid PRIMARY KEY REFERENCES wallet_provisioning,
     through_position bigint NOT NULL CHECK (through_position >= 0),
     through_ref    chain_ref NOT NULL,
-    through_time   timestamptz
+    through_time   timestamptz,
+    proof_ref      signed_text NOT NULL
 );
 
 CREATE TABLE inbound_streams (
@@ -3718,6 +4010,21 @@ CREATE TABLE inbound_streams (
     updated_at       timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (network_id, source_key)
 );
+
+CREATE TABLE inbound_registrations (
+    wallet_id        uuid NOT NULL,
+    network_id       uuid NOT NULL,
+    source_key       signed_text NOT NULL,
+    covered_through  bigint NOT NULL CHECK (covered_through >= 0),
+    boundary_ref     chain_ref NOT NULL,
+    proof_ref        signed_text NOT NULL,
+    verified_at      timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (wallet_id, network_id, source_key),
+    FOREIGN KEY (wallet_id, network_id) REFERENCES wallet_provisioning (wallet_id, network_id),
+    FOREIGN KEY (network_id, source_key) REFERENCES inbound_streams (network_id, source_key)
+);
+CREATE TRIGGER retain_inbound_registration BEFORE UPDATE OR DELETE ON inbound_registrations
+    FOR EACH ROW EXECUTE FUNCTION reject_history_edit();
 
 CREATE TABLE inbound_scan_jobs (
     id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -3843,7 +4150,7 @@ var ExampleSubscription = SubscriptionOffer{
 
 The service checks the exact asset, network, current listing, verified payment route, compatibility with the exact subscription amount, positive base-unit price and fixed 720-hour term before issuing a request. Reject missing or invalid configuration and conflicting client values. Only the service may insert requests. It copies `asset_id` and `amount_units` from configuration. A price change applies to new requests only. The scanner always compares the transfer with the amount and asset stored on the request.
 
-PostgreSQL enforces the wallet association, verified address, payment window, matching finalized transfer and 720-hour period. Use the registered family window. Time-based requests accept payments in `[created_at, payment_by)`. For a position-based request reserve a future `[first_position, end_position)` and the required confirmation depth if applicable. Here `payment_by` is only a polling estimate. Return the actual bounds and finality requirements before asking for payment. A subscription offer is an independent configuration choice on a supported asset.
+PostgreSQL enforces the wallet association, verified address, payment window, matching finalized transfer and 720-hour period. Use the registered family window. Time-based requests accept payments in `[created_at, payment_by)`. For a position-based request reserve a future `[first_position, end_position)` and the required confirmation depth if applicable. For position windows `payment_by` is only a scheduling estimate. Return the actual bounds and finality requirements before asking for payment. A subscription offer is an independent configuration choice on a supported asset.
 
 ```sql
 CREATE TABLE judge_subscriptions (
@@ -3889,6 +4196,10 @@ CREATE UNIQUE INDEX one_pending_subscription ON judge_subscriptions (judge_id, a
     WHERE status = 'pending';
 CREATE INDEX subscriptions_to_scan ON judge_subscriptions (payment_by, wallet_id)
     WHERE status = 'pending';
+CREATE INDEX pending_invoice_wallet ON judge_subscriptions (wallet_id)
+    WHERE status = 'pending';
+CREATE INDEX subscription_position_cutoff ON judge_subscriptions (end_position, wallet_id)
+    WHERE status = 'pending' AND end_position IS NOT NULL;
 CREATE INDEX subscriptions_by_judge ON judge_subscriptions (judge_id, created_at DESC);
 
 CREATE FUNCTION check_subscription() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -3963,7 +4274,7 @@ CREATE TRIGGER retain_subscription BEFORE DELETE ON judge_subscriptions
 
 Lock the judge first, then the wallet and request. Reserve one nonoverlapping window per collection address and retain it through its time or position cutoff even after payment or cancellation. An early renewal prepays the next term. Coverage starts at the later of acceptance or the previous term's end. Only the payment handler writes `judges.subscribed_until`. The paid rows retain the history needed to rebuild that value.
 
-The request serves as the invoice. For high-frequency polling, select pending requests, including past-due requests whose scans have not caught up. Use the wallet ID to resume scanning. Recheck the status and checkpoint under lock before committing results.
+The request serves as the invoice. A webhook or replay match identifies the wallet. Resolve its pending invoice and verify the signed window, retaining historical windows for late evidence. The deadline query takes a network UUID, a verified finalized boundary time, a finalized position, a batch size, the required confirmations and an optional pair of cursor values. Use null for an inapplicable boundary. On Bitcoin derive the safe height from the applicable confirmation depth and restrict the batch to that policy. Recheck request and checkpoint under lock. For the first page pass nulls for `$6` and `$7`. Continue with the last `(payment_by, wallet_id)`. Restart after the last page and retry gaps independently.
 
 ```postgresql
 SELECT s.id, s.judge_id, s.asset_id, s.wallet_id, a.address,
@@ -3972,11 +4283,15 @@ SELECT s.id, s.judge_id, s.asset_id, s.wallet_id, a.address,
 FROM judge_subscriptions s
 JOIN wallet_addresses a ON a.id = s.wallet_address_id AND a.wallet_id = s.wallet_id
 LEFT JOIN scan_checkpoints c ON c.wallet_id = s.wallet_id
-WHERE s.status = 'pending'
-ORDER BY s.payment_by, s.wallet_id;
+WHERE s.status = 'pending' AND a.network_id = $1
+  AND ((s.end_position IS NULL AND s.payment_by <= $2)
+       OR (s.end_position <= $3::bigint + 1 AND s.confirmations IS NOT DISTINCT FROM $5::integer))
+  AND ($6::timestamptz IS NULL OR (s.payment_by, s.wallet_id) > ($6, $7::uuid))
+ORDER BY s.payment_by, s.wallet_id
+LIMIT $4;
 ```
 
-Credit one qualifying transfer in chain order, set the paid period and advance the checkpoint atomically. Keep `paid` rows permanently. The transfer identifies the beneficiary by destination. A sponsor gains no judge privileges. Reject round and payout destinations for collection. Never reuse an address for another beneficiary. Reconcile duplicates, wrong amounts, late payments and payments between requests using `transfer_exceptions`. Use the shared inbound stream for inactive collection wallets. Do not close a request until the scanner has classified every finalized movement through the cutoff. An expired request grants no coverage. Cancellation of an unpaid request also requires reconciliation of any payment already in flight.
+Credit one qualifying transfer in chain order, set the paid period and advance the checkpoint atomically. Keep `paid` rows permanently. The transfer identifies the beneficiary by destination. A sponsor gains no judge privileges. Reject round and payout destinations for collection. Never reuse an address for another beneficiary. Reconcile duplicates, wrong amounts, late payments and payments between requests using `transfer_exceptions`. Use the shared inbound stream for active and inactive collection wallets. Before expiring an unpaid request, require the wallet checkpoint to cover every finalized movement through the cutoff. An expired request grants no coverage. Cancellation of an unpaid request also requires reconciliation of any payment already in flight.
 
 [Schema index](#13-postgresql-schema) · [Contents](#contents)
 
@@ -5473,6 +5788,7 @@ Require **three stages** before production approval. First run local determinist
 | Local Anvil fork | For each enabled ERC-20 pin its actual mainnet block and hash. Start with Base. Seed local balances. Execute deployed token rules, allowance and exchange calls against fork state. Verify exact balances, minimum proceeds, gas and reverts, then reset. Use fixtures for off-chain liquidity and expired quotes. No production keys or public broadcasts. |
 | Circle test networks | Exercise all 10 [Circle test networks](#network-coverage) with independent payers. Test both winners, single- and double-seat refunds, exceptional returns, subscriptions, fees and recovery. For Base Sepolia use fresh SCAs at zero ETH and verify 9.50/0.30/0.20 USDC, each 5 USDC refund and zero swaps. Measure setup, first transfers, later transfers and fresh-wallet refunds. Use deterministic prices and liquidity. |
 | Bitcoin Testnet4 | Use `tbtc4` with private Express and two fresh BitGo wallets per round. Verify recovery, address ownership, both winners, a net refund from either seat, both timeout refunds, early returns, no deposits, exact outputs without change and recovery after ambiguous co-signing or broadcast. Exercise the [Bitcoin settlement checks](#bitcoin-settlement). |
+| Webhook and recovery readiness | Pass the [delivery and replay tests](#webhook-and-replay-tests). Use real test accounts for coverage and isolated fixtures for fault and load tests. Check production callback routing, enabled bindings, scopes, token monitoring, verification credentials and independent replay capacity. Confirm both fresh and historical destination coverage. |
 | BitGo production readiness | Confirm enterprise permissions, production rates, fees, throughput and acceptance of the contribution, award and fee model. Require tested custody and recovery, restricted production access and independently verified Testnet4 consolidation, payout and net refunds plus read-only checks of the production enterprise and allowlist. Do not assume free commercial use. |
 | Managed execution boundary | Run with the application broadcaster absent and blockchain RPC endpoints read-only. Confirm Circle manages signing and submission. Verify BitGo requires the local user signature and provider co-signature and handles broadcast. Reject any signing-only route even with a complete profile. |
 | Read-only mainnet readiness | Review custody, licensing, funding, access, quotas, alerts and outages. Verify chain identity, issuer, precision, current implementation, finality, provider permissions, exchange paths, production sponsorship settings and billing configuration. |
@@ -5497,6 +5813,22 @@ Require **three stages** before production approval. First run local determinist
 | Solana | Compare two existing recipient ATAs with missing and closed destinations. Test rent changes, failure of ATA sponsorship despite transfer support and no assumed closure proceeds. |
 | Treasury fallback | Simulate Circle covering transfers but rejecting the swap. Exercise compatible permit, pre-existing allowance, separately paid approval, unsupported SCA signature and native sell rejection. Lose the Gasless response. No second strategy spends until the first is reconciled. |
 | Operations | Restart an idle web replica while deadline workers continue. Verify Express is unreachable publicly, static egress is accepted and database/API credentials cannot read a judge seed or sign a withdrawal. |
+
+### Webhook and replay tests
+
+Use deterministic signed fixtures with independent provider records and chain history. Run competing handlers against separate database connections. Exercise real notifications and missed delivery on Circle test networks and Bitcoin Testnet4. Keep simulated transfers and synthetic evidence isolated from production. Record binding, capability, observed headers, retry behavior, timing and reconciled results without exposing credentials.
+
+| Case | Required evidence |
+| --- | --- |
+| Subscription setup | Validate Circle `HEAD` without an inbox write. Receive both transaction directions on wallets created before and after account registration. Test each allowed network and token type. Verify BitGo organization coverage for two fresh wallets, wallet fallback when necessary and a separate block hook. |
+| Authentication | Accept actual signatures over exact bytes. Reject altered bytes, bad base64, an unexpected key algorithm, invalid HMAC, missing or duplicate signature headers, wrong provider account, unknown subscription, wrong enterprise, coin or network and cross-environment replay. Test key caching, rotation, unavailable lookups and oversized bodies. |
+| Receipt and redelivery | Deliver the same ID concurrently. Require one encrypted work item and repeatable `200` responses after commit. A changed payload under the same ID produces a conflict record and an alert. Verify transient failures receive `503`. Kill the receiver before commit, after commit before the reply, and after acknowledgment. |
+| Worker recovery | Crash during remote verification and before and after committing the downstream job. Reclaim at lease expiry. Reject stale completion and renewal. Retry a transient failure and audit a held item through resolution. Ensure an unresolved delivery cannot silently disappear. |
+| Multiple observations | Deliver `COMPLETE` before `CONFIRMED`, then replay the same transfer under another event ID and through shared history. Match one movement once. Exercise two token logs, two Bitcoin outputs and a batch with several recipients. Test notifications preceding wallet registration or provider submission responses. |
+| Classification | Distinguish both seats, subscription receipts, gas funding, treasury receipts and swaps. Process both sides of internal transfers without creating a contribution. Test incorrect amounts, unsupported tokens, late and duplicate payments. Reconcile a failed send before retry and charge each expense once. |
+| Deadline during outage | Suppress notifications over the cutoff and exhaust delivery retries. Include a timely deposit that finalizes later and a deposit exactly at the upper bound. Block underfunded closure on a gap in either wallet. Recover both histories and verify one correct outcome, including timeout refunds if the decision deadline passed. Repeat for invoice expiry. |
+| Chain recovery | Drop a Bitcoin block callback, reorder heights, paginate beyond one transfer page and simulate a reorganization. Hold contradictory evidence and recheck canonical outputs and signed depth. Exercise a skipped Solana slot, an incomplete index, a registration race, expired cursors and a provider outage with an independent reader. |
+| Scale and cutover | Compare 10 and 10,000 already registered idle rounds away from cutoffs with identical source partitions and chain activity. No recurring per-wallet provider calls or empty-range checkpoint writes. Add one match and a wave of deadlines. Verify bounded queues, reserved settlement capacity, `429` handling, overlap with the legacy reader and safe rollback. |
 
 ### Pricing and capacity cases
 
@@ -5599,7 +5931,7 @@ Run the race cases with two independent connections against the same database. P
 | Concurrent template resolution | Two 5 USDC requests under one template and asset obtain one ruleset even with different judges. An existing lobby keeps its amount. A price review affects subsequent admission checks on that lobby. |
 | Reused or misdirected evidence | An old message with a different action, deployment, subject, signer or nonce fails. Reusing a receipt for a different request fails. A judge command cannot authorize a contributor seat. Attempts to update or delete evidence fail. |
 | Round authorization links | Wrong match, wrong seat, wrong signer, expired before acceptance or wrong action cannot open collection. Two valid links permit deposits. |
-| Automatic deposit discovery | Suppress webhooks. Verify the active scan discovers funding and the inbound stream discovers 3 USDC sent after settlement. Crash on both sides of the cursor commit. Replay overlapping pages. Assert one return, no second credit and no change to the completed round. |
+| Automatic deposit discovery | Suppress every webhook. Recover timely funding and a 3 USDC deposit after settlement from shared history. Crash on both sides of the cursor commit. Replay overlapping pages. Assert one return, no second credit and no change to the completed round. |
 | Historical wallet volume | Add 100,000 retired destinations. Process an empty range, then one match. Assert no per-wallet calls or checkpoint writes for idle retired wallets. Exercise both address indexes, wrong networks, a missed registration, a late provisioning callback, a coverage gap and an expired source cursor. Advancing the stream alone cannot close an underfunded round. |
 | Spending reports | Reject a report before award confirmation or from the losing seat. A successful retry returns the original report ID. Verify one immutable signed report and one publication event. |
 | Wallet boundaries | Reject external provisioning, reused round wallets, an address from another wallet, a subscription job as a round wallet and mismatches of asset, route, custody or network. Retirement never permits reuse. |
@@ -5656,7 +5988,7 @@ This is a later rollout, independent of the currency listing policy. Enable one 
 
 ### Query plan checks
 
-Load representative active and historical data in a disposable database, run `ANALYZE` and inspect `EXPLAIN (ANALYZE, BUFFERS)` for the [common reads](#access-patterns-and-indexes). Test selective lookups by asset, judge, contributor and round, then page through active collections. Check rows visited, sorting and latency as completed rounds and expired subscriptions accumulate. For the renewal test include both the judge and wallet predicates, and cover an adjacent window as well as an overlapping one.
+Load representative active and historical data in a disposable database, run `ANALYZE` and inspect `EXPLAIN (ANALYZE, BUFFERS)` for the [common reads](#access-patterns-and-indexes). Test selective lookups by asset, judge, contributor and round, then inspect due cutoff queries and the oldest inbox claims. Check partial index use with many completed deliveries, active leases and a few expired ones. Compare provider request counts with many idle collections against a fixed stream of chain activity. Check rows visited, sorting and latency as completed rounds and expired subscriptions accumulate. For the renewal test include both the judge and wallet predicates, and cover an adjacent window as well as an overlapping one.
 
 ### Migration and activation
 
@@ -5670,7 +6002,15 @@ This is a fresh-install reference. For an existing deployment apply the [ordered
 
 **Upgrade details.** Backfill verified CAIP keys with collision checks while preserving all existing primary keys. Map the old single policy counter to both new counters initially and require fresh evidence of each new check. Separate native and token verification modes. Rebuild local and global observations from validated sources. Keep stale passes unavailable. Translate the previous platform-operated judge mode to `internal` in new records, retaining old signed bytes. Only provision active internal judges with their real persistent keys and reviewed model revisions. Never invent a past configuration or silently change an assignment.
 
-Deploy new receipt classification, timeout handlers, signing permissions and per-wallet refund indexes before enabling the revised agreements. Establish the shared inbound streams and register existing destinations in resumable batches, including retired wallets. Overlap the one-time historical backfill with live coverage and reconcile against accepted deposits, open returns, prior spends and chain evidence. Drain registration gaps before stopping any previous discovery worker. Do not resubmit paid liabilities. Preserve unknowns for investigation and obtain any missing signed authority. Introduce original readiness, immutable deadlines and terminal timestamps from audited events. Never add a discretionary delay to an earlier agreement. Keep legacy obligations on their original protocol until resolved.
+Deploy new receipt classification, timeout handlers, signing permissions and per-wallet refund indexes before enabling the revised agreements. Follow the [webhook cutover](#webhook-cutover) for existing destinations. Do not resubmit paid liabilities. Preserve unknowns for investigation and obtain any missing signed authority. Introduce original readiness, immutable deadlines and terminal timestamps from audited events. Never add a discretionary delay to an earlier agreement. Keep legacy obligations on their original protocol until resolved.
+
+### Webhook cutover
+
+1. Inventory provider accounts, existing subscriptions, in-flight sends, historical destinations and the last proven chain boundaries. Map each account to the right provider ID without breaking pinned foreign keys. Install the subscription, inbox, conflict, registration and index changes. For existing checkpoints add `proof_ref` as nullable during migration. Verify or rebuild coverage before making it mandatory. Keep an unproven checkpoint out of closure decisions.
+2. Deploy receivers with no signing authority, verification clients, durable workers, metrics and alerts first. Configure separate HTTPS endpoints and verification credentials in test and production. List and reconcile existing subscriptions before creating new ones. Bind returned references, test reachability and enable only verified topics. Use test networks for live delivery exercises and read-only checks for production readiness.
+3. Start shared readers at verified boundaries. Register existing addresses in resumable batches, including subscriptions and retired destinations. Overlap historical backfill, webhooks and the existing reader. Reconcile receipts, classifications, unresolved operations, holds and repayments against the same canonical transfer keys. Allow only the normal state handlers to apply financial effects.
+4. Switch primary discovery per verified source after comparing both paths through a common finalized boundary and testing a notification outage. Drain old jobs and remove the recurring wallet sweep. Confirm no gaps during the switch, then monitor delivery and replay lag under load. Keep deadline processing and periodic history reconciliation enabled permanently.
+5. On rollback stop new admissions for affected routes, preserve the inbox, receipts, leases, registrations and cursors and restore the last verified reader with overlap. Drain already acknowledged work with a compatible worker. Retain old bindings until in-flight deliveries are reconciled. Never restore a database snapshot over newer financial activity or repeat a submitted spend.
 
 ### Install the schema
 
