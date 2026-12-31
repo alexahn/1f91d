@@ -75,4 +75,65 @@ BEGIN
         END;
     END LOOP;
 END $$;
+
+-- Exercise the round transition guard independently of the payment adapters.
+CREATE TEMP TABLE rounds AS SELECT * FROM rounds WITH NO DATA;
+CREATE TEMP TABLE deposits AS SELECT * FROM deposits WITH NO DATA;
+CREATE TEMP TABLE payouts AS SELECT * FROM payouts WITH NO DATA;
+CREATE TEMP TABLE payment_submissions AS SELECT * FROM payment_submissions WITH NO DATA;
+CREATE TRIGGER valid_round BEFORE UPDATE ON rounds
+    FOR EACH ROW EXECUTE FUNCTION check_round_transition();
+
+CREATE FUNCTION pg_temp.reject_closure(target uuid, next_state text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE rounds SET state = next_state, finished_at = now() WHERE id = target;
+    ASSERT false, 'unexpected closure as ' || next_state;
+EXCEPTION WHEN raise_exception THEN NULL;
+END $$;
+
+DO $$
+DECLARE
+    award uuid;
+    steps record;
+    refunds uuid := gen_random_uuid();
+    late_return uuid := gen_random_uuid();
+BEGIN
+    -- The same terminal state covers either single skip and both skips.
+    FOR steps IN SELECT * FROM (VALUES
+        ('verified', 'verified', 'completed'),
+        ('verified', 'skipped',  'settled_with_skips'),
+        ('skipped',  'verified', 'settled_with_skips'),
+        ('skipped',  'skipped',  'settled_with_skips')
+    ) AS cases(consolidation, payout, terminal)
+    LOOP
+        award := gen_random_uuid();
+        INSERT INTO rounds (id, state) VALUES (award, 'settling');
+        INSERT INTO payment_submissions (round_id, purpose, state) VALUES
+            (award, 'consolidate', steps.consolidation),
+            (award, 'award_and_fees', steps.payout);
+        INSERT INTO payouts (round_id, kind, state)
+        SELECT award, kind, CASE WHEN steps.payout = 'verified' THEN 'confirmed' ELSE 'skipped' END
+        FROM unnest(ARRAY['award','maintenance_fee','judge_fee']) AS kind;
+        PERFORM pg_temp.reject_closure(award,
+            CASE WHEN steps.terminal = 'completed' THEN 'settled_with_skips' ELSE 'completed' END);
+        UPDATE rounds SET state = steps.terminal, finished_at = now() WHERE id = award;
+    END LOOP;
+
+    INSERT INTO rounds (id, state) VALUES (refunds, 'refunding'), (late_return, 'refunding');
+    INSERT INTO deposits (round_id, seat) VALUES (refunds, 1), (refunds, 2), (late_return, 1);
+    INSERT INTO payment_submissions (round_id, purpose, state, exception_transfer_id) VALUES
+        (refunds, 'refund', 'skipped', NULL),
+        (late_return, 'refund', 'skipped', 101);
+    INSERT INTO payouts (round_id, kind, state) VALUES
+        (refunds, 'refund', 'skipped'), (refunds, 'refund', 'pending'),
+        (late_return, 'refund', 'confirmed');
+
+    PERFORM pg_temp.reject_closure(refunds, 'settled_with_skips');
+    UPDATE payouts SET state = 'confirmed' WHERE round_id = refunds AND state = 'pending';
+    PERFORM pg_temp.reject_closure(refunds, 'refunded');
+    UPDATE rounds SET state = 'settled_with_skips', finished_at = now() WHERE id = refunds;
+
+    PERFORM pg_temp.reject_closure(late_return, 'settled_with_skips');
+    UPDATE rounds SET state = 'refunded', finished_at = now() WHERE id = late_return;
+END $$;
 ROLLBACK;

@@ -108,9 +108,11 @@ The service should return the expected proceeds and minimum proceeds, leaving th
 
 ## 5. Gas service
 
-### Estimating settlement costs with refund multipliers
+### Estimating settlement costs by outcome
 
-Use the **latest 100 comparable rounds across all available history**, combining successful settlements, single refunds and double refunds in one sample. Filter by [compatible execution settings](#8-gas-cost-history-across-route-policy-changes) before applying the configurable sample limit. A rolling 30-day view can help monitor costs. Inactive assets keep their older observations.
+Use the **latest 100 comparable rounds across all available history**. Include `COMPLETED`, `REFUNDED` and eligible [`SETTLED_WITH_SKIPS` rounds](ARCHITECTURE5.md#comparable-gas-history). Require [compatible execution settings](#8-gas-cost-history-across-route-policy-changes) and actual charges for all verified pool submissions before applying the configurable sample limit. A rolling 30-day view can help monitor costs. Inactive assets keep their older observations.
+
+For `SETTLED_WITH_SKIPS`, require positive measured gas usage or, on Solana, a positive measured network fee. Ignore skipped submissions and exceptional returns. If both consolidation and payout were skipped, the round contributes no sample. Defer rounds with missing usage evidence. Only `COMPLETED` and `REFUNDED` advance [currency ramping](ARCHITECTURE5.md#currency-ramping).
 
 Refunds usually cost less than a successful settlement. Averaging raw costs would lower the estimate whenever refunds became more frequent, even if settlement costs stayed constant. Apply a multiplier to each round’s total to estimate what a successful settlement would have cost. This lets infrequently traded assets use refund history as well as successful rounds.
 
@@ -123,12 +125,13 @@ The [gas planning estimates](GAS2.md#gas-for-a-complete-round) assume two fresh 
 | Successful settlement | 800,000 | 1.0 | 800,000 |
 | Single refund | 360,000 | 2.2 | 792,000 |
 | Double refund | 720,000 | 1.1 | 792,000 |
+| `SETTLED_WITH_SKIPS` with measured usage | Actual gas used | 2.0 | Twice the actual gas used |
 
-Both multipliers bring the refund estimate to 792,000 gas, 1% below the planned 800,000. These figures are planning assumptions. Configure multipliers per execution route and calibrate them against production data. Other networks, account types and unbatched payouts may require different ratios.
+Both refund multipliers bring the estimate to 792,000 gas, 1% below the planned 800,000. For `SETTLED_WITH_SKIPS`, double the measured total whether only consolidation ran, only the payout ran or one of two refunds ran. A paid refund alongside a skip uses 2.0 alone. Calibrate these assumptions per route, especially for unbatched payouts.
 
 #### Calculation and reporting
 
-Sum each round’s actual transaction costs in the same currency, including fees paid for retries. Count a batch fee once even when it covers three recipients. Apply the multiplier once to the round total. Each sampled round carries equal weight.
+Sum each round’s actual transaction costs in the same currency, including fees paid for retries. Count a batch fee once even when it covers three recipients. Apply the multiplier once to the round total. Estimate full-round gas units separately using the same multiplier. Each sampled round carries equal weight.
 
 ```text
 round_cost = sum(actual_transaction_costs)
@@ -282,7 +285,7 @@ We already distinguish these in the `payment_submissions.purpose` column.
 
 Different operations may consume different amounts of gas. For example, a combined three-recipient payout could consume substantially more gas than a single refund.
 
-Keep the [normalized settlement estimate](#estimating-settlement-costs-with-refund-multipliers) and the actual costs by outcome in one cache entry for the asset and payment route. The operation and outcome do not need separate cache keys.
+Keep the [normalized settlement estimate](#estimating-settlement-costs-by-outcome) and the actual costs by outcome in one cache entry for the asset and payment route. The operation and outcome do not need separate cache keys.
 
 ```go
 type RoundCostStatistics struct {
@@ -301,6 +304,7 @@ type GasStatistics struct {
     ActualSettlement         RoundCostStatistics
     ActualSingleRefund       RoundCostStatistics
     ActualDoubleRefund       RoundCostStatistics
+    ActualSettledWithSkips   RoundCostStatistics
     UpdatedAt                time.Time
 }
 ```
@@ -368,8 +372,8 @@ type GasCache map[AssetID]GasCacheEntry
 ### How to refresh the cache
 
 1. Look up the entry by `asset_id`. Store the execution settings used to calculate the statistics alongside the value. Reuse a fresh entry only when those settings match the selected route.
-2. On a miss, expiry or incompatible change, select rounds for the asset. Join each round to its own policy using `r.route_policy_id = rp.id`, including disabled and superseded policies. Compare the execution settings identified above.
-3. Order compatible, finalized rounds across all three outcomes by completion time descending, breaking ties by round ID. Apply one limit (default 100) to distinct rounds across all history, then load their charges. Apply the [route’s multipliers](#initial-multipliers-for-ethereum-usdc) and compute one settlement estimate. Group the original costs by outcome for diagnostics.
+2. On a miss, expiry or incompatible change, select [eligible rounds and their actual charges](#estimating-settlement-costs-by-outcome) for the asset. Join each round to its own policy using `r.route_policy_id = rp.id`, including disabled and superseded policies. Compare the execution settings identified above.
+3. Order eligible rounds by completion time descending, breaking ties by round ID descending. Apply one limit (default 100) to distinct rounds across all outcomes. Apply the [route’s multipliers](#initial-multipliers-for-ethereum-usdc) and compute one settlement estimate. Group the original costs by outcome for diagnostics.
 4. Replace the entry for `asset_id` only if the execution settings still match when the refresh completes. A change to recoverability alone leaves the cached gas statistics valid.
 
 If several routes become active for one asset, the service can keep separate statistics for each execution configuration within that asset's entry.

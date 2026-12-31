@@ -37,27 +37,31 @@ BEGIN
     VALUES (network, 'evm', 'ETH', 'Token', 'erc20', 'token', 'eip155:31337/erc20:token', 18)
     RETURNING id INTO b;
     ASSERT (SELECT ramping_enabled AND ramping_max_n = 5 FROM assets WHERE id = a);
+    ASSERT currency_ramp_limit(a) = 1;
 
     INSERT INTO rounds (asset_id, state, hold_reason) VALUES (a, 'refunding', 'review');
     PERFORM pg_temp.expect_full(a);
     INSERT INTO rounds (asset_id, state) VALUES (b, 'provisioning');
-    UPDATE rounds SET state = 'refunded', finished_at = now() WHERE asset_id = a;
+    UPDATE rounds SET state = 'refunded', hold_reason = NULL, finished_at = now() WHERE asset_id = a;
+    ASSERT currency_ramp_limit(a) = 2;
     INSERT INTO rounds (asset_id, state) VALUES (a, 'settling');
     UPDATE rounds SET state = 'settled_with_skips', finished_at = now()
     WHERE asset_id = a AND finished_at IS NULL;
-    ASSERT currency_ramp_limit(a) = 1;
+    ASSERT currency_ramp_limit(a) = 2;
     INSERT INTO rounds (asset_id, state) VALUES (a, 'provisioning');
     UPDATE rounds SET state = 'cancelled', finished_at = now() WHERE asset_id = a AND finished_at IS NULL;
-    ASSERT currency_ramp_limit(a) = 1;
+    ASSERT currency_ramp_limit(a) = 2;
 
-    FOR c IN 0..65 LOOP
+    -- The two excluded rounds must not bring the release threshold forward.
+    FOR c IN 1..65 LOOP
         expected := CASE WHEN c < 64 THEN greatest(1, 2 * c) END;
-        ASSERT currency_ramp_limit(a) IS NOT DISTINCT FROM expected, format('completed = %s', c);
+        ASSERT currency_ramp_limit(a) IS NOT DISTINCT FROM expected, format('completed + refunded = %s', c);
         INSERT INTO rounds (asset_id, state)
         SELECT a, 'provisioning' FROM generate_series(1, coalesce(expected, 140));
         IF expected IS NOT NULL THEN PERFORM pg_temp.expect_full(a); END IF;
         DELETE FROM pg_temp.rounds WHERE asset_id = a AND finished_at IS NULL;
-        INSERT INTO rounds (asset_id, state, finished_at) VALUES (a, 'completed', now());
+        INSERT INTO rounds (asset_id, state, finished_at)
+        VALUES (a, CASE WHEN c % 2 = 1 THEN 'completed' ELSE 'refunded' END, now());
     END LOOP;
     PERFORM pg_temp.expect_full(b);
 
@@ -73,7 +77,7 @@ BEGIN
     UPDATE assets SET ramping_enabled = true WHERE id = b;
     ASSERT currency_ramp_limit(b) = 2;
     PERFORM pg_temp.expect_full(b);
-    UPDATE rounds SET state = 'completed', finished_at = now() WHERE asset_id = b AND state = 'collecting';
+    UPDATE rounds SET state = 'refunded', finished_at = now() WHERE asset_id = b AND state = 'collecting';
     ASSERT currency_ramp_limit(b) IS NULL;
     UPDATE assets SET ramping_max_n = 61 WHERE id = b;
     ASSERT currency_ramp_limit(b) = 4;

@@ -15,7 +15,7 @@ Two contributors each propose a project, endorse the other project and agree to 
 | A first end-to-end round | [1. System design](#1-system-design) | [Delivery sequence](#delivery-sequence) · [Base walkthrough](#from-lobby-creation-to-collection) |
 | Deployment or a new chain | [2. Environments and networks](#2-environments-and-networks) | [Launch matrix](#network-coverage) · [BitGo](#bitcoin-through-bitgo) · [Signing-only networks](#signing-only-networks) · [Extensions](#adding-networks-and-currencies) · [Network rules](#network-specific-rules) · [Registry](#network-and-provider-registry) · [Fly deployment](#fly-deployment) · [Identifiers and seeds](#identifiers-and-seeds) |
 | Proposals, judges and offers | [3. Agreements and identities](#3-agreements-and-identities) | [Targets](#proposal-progress) · [Subscriptions](#judges-and-subscriptions) · [Seat wallets](#one-independent-wallet-per-contributor-per-round) · [Keys and model revisions](#internal-judge-identities-and-models) |
-| Matchmaking and deadlines | [4. Lifecycle](#4-lifecycle) | [Transition effects](#what-each-transition-commits) · [Currency ramping](#currency-ramping) · [Departures](#departures-and-timeouts) · [Availability](#when-eligibility-changes) |
+| Matchmaking and deadlines | [4. Lifecycle](#4-lifecycle) | [Transition effects](#what-each-transition-commits) · [Settling with skips](#settling-with-skips) · [Currency ramping](#currency-ramping) · [Departures](#departures-and-timeouts) · [Availability](#when-eligibility-changes) |
 | A token or payment route | [5. Asset verification](#5-asset-verification) | [Standards](#verification-across-standards) · [Simulation](#reproducible-simulation) · [Monitoring](#monitoring-and-suspension) · [Selection](#selecting-and-pinning-a-provider) · [Policy versions](#independent-policy-versions) |
 | A denomination or quote | [6. Pricing and admission](#6-pricing-and-admission) | [Listings](#listing-and-price-identity) · [Batches](#reference-price-schedule) · [Calculation](#evaluate-one-share-on-one-route) · [Expiry](#cache-expiry-and-reassessment) · [Services and workers](#services-and-workers) · [Slippage](#slippage-and-recoverability) |
 | Gas and working capital | [7. Funding network costs](#7-funding-network-costs) | [Sponsorship](#circle-gas-station) · [Reservations](#reserve-before-spending) · [Direct funding](#direct-funding) · [Bitcoin fees](#bitcoin-miner-fees) · [Cost estimates](#estimating-a-round) · [History](#comparable-gas-history) · [Deferral](#scheduling-payouts-and-refunds) · [$4 policy](#transaction-cost-recovery) |
@@ -472,25 +472,38 @@ A lobby is **single-use after a successful match**. `MATCHED` is terminal even i
 3. **Endorse the other proposal.** Each contributor signs an independent explanation of why the other project deserves the full award. On the second valid endorsement, recheck the advertised judge, [currency ramp](#currency-ramping) and route eligibility. Close the match and lobby as `MATCHED`, end both waiting memberships, reserve the cost budget, create one `PROVISIONING` round and queue one wallet request per seat on that route. All these changes commit together.
 4. **Provision.** Recheck economic eligibility. Verify both wallets, receiving destinations and the applicable fee policy. Each seat signs its payment preferences. Resolve award and refund destinations, check recipient compatibility and freeze both instructions, fee destinations, judge, settlement method and deadlines. Enter `AUTHORIZING` only when both wallets and all terms are ready.
 5. **Authorize.** Both contributors sign the same common terms with individual identity, seat and nonce. After the second authorization and final economic, capacity and safety checks, record `collect_from` and enter `COLLECTING`. Either seat may be sponsored.
-6. **Judge and settle.** A valid deposit on each seat makes the round `FUNDED`. The judge starts `JUDGING` and signs a winner and explanation. Commit the decision, outcome, required submissions and payout instructions together. In `SETTLING` resolve consolidation before pricing the final payout. Mark `COMPLETED` after all three payouts confirm with no skipped steps. Close a pool outcome with any permanent skips as `SETTLED_WITH_SKIPS` once every other required transfer confirms. If a valid decision is missing at the deadline, commit two refunds instead. The winner of a paid award reports spending and results to both contributors.
+6. **Judge and settle.** A valid deposit on each seat makes the round `FUNDED`. The judge starts `JUDGING` and signs a winner and explanation. Commit the decision, outcome, required submissions and payout instructions together. In `SETTLING` resolve consolidation before pricing the final payout. If a valid decision is missing at the deadline, commit two refunds instead. [Choose the terminal state](#settling-with-skips) once all required steps are resolved. The winner of a paid award reports spending and results to both contributors.
 
 A contributor may use a proposal in multiple rounds, including rounds on different networks. Publishing revision 4 leaves a match reviewing revision 3 untouched. To change the entry, leave and rejoin with the new revision. Each agent must budget for every outstanding authorization across its own rounds.
+
+### Settling with skips
+
+A round enters **`SETTLED_WITH_SKIPS`** (SQL `settled_with_skips`) from `SETTLING` or `REFUNDING` when **at least one required pool step was permanently skipped and every other required step has been verified**. The [signed v8 cost rule](#transaction-cost-recovery) permits a permanent skip at or after the fee deadline when the deduction would leave no positive amount to send. A temporary fee spike, failed attempt, hold or uncertain broadcast leaves the round active.
+
+| Current state | Required pool steps | All paid | One or more permanent skips |
+| --- | --- | --- | --- |
+| `SETTLING` | Consolidation when required, then the award, maintenance and judge payouts | `COMPLETED` | `SETTLED_WITH_SKIPS` |
+| `REFUNDING` | One direct refund for each credited seat | `REFUNDED` | `SETTLED_WITH_SKIPS` |
+
+If consolidation succeeds and the payout is permanently skipped, close as `SETTLED_WITH_SKIPS`. If consolidation is skipped first, stay in `SETTLING` and price the payout from wallet A alone. Whether that payout confirms or is also skipped, the final state is the same. Similarly, if one of two refunds is skipped, stay in `REFUNDING` until the other is confirmed or permanently skipped. A deduction that still results in a confirmed transfer counts as paid.
+
+Under the round lock, check the [pool submissions and payouts](#guard-the-financial-transitions). Only submissions with `exception_transfer_id IS NULL` determine the round state. Commit the terminal state, `finished_at` and round event with the last resolution. A skipped return of an early, duplicate or late deposit never changes the round state. Preserve actual expenses, retained balances and verified award progress. [Gas history](#comparable-gas-history) uses measured work from partially executed rounds. No round with a permanent pool skip advances [currency ramping](#currency-ramping).
 
 ### Currency ramping
 
 Allow **one active round at a time** for a new asset while the platform learns its transaction costs. Seeded and discovered assets default to `ramping_enabled = true` and `ramping_max_n = 5`. All denominations, judges and payment routes for one `assets.id` share the limit. USDC on Base and USDC on Ethereum ramp independently.
 
-Let `c` be the lifetime number of `COMPLETED` rounds for this asset and `n` its `ramping_max_n`. For positive `c`, `2^(log₂(c) + 1) = 2c` exactly. Use integer arithmetic. With ramping enabled, the cap is one at zero, then twice the completed count until `c >= 2^(n + 1)`, when the cap disappears. Disabling ramping removes the cap immediately, including at zero.
+Let `c` be the lifetime count of **`COMPLETED` and `REFUNDED`** rounds for this asset and `n` its `ramping_max_n`. Each round counts once, even when both seats were refunded. For positive `c`, `2^(log₂(c) + 1) = 2c` exactly. Use integer arithmetic. With ramping enabled, the cap is one at zero, then twice the qualifying count until `c >= 2^(n + 1)`, when the cap disappears. Disabling ramping removes the cap immediately, including at zero.
 
-| Completed rounds | 0 | 1 | 2 | 3 | 4 | 16 | 32 | 63 | 64 and above |
+| Completed + refunded rounds | 0 | 1 | 2 | 3 | 4 | 16 | 32 | 63 | 64 and above |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Maximum active with `n = 5` | 1 | 2 | 4 | 6 | 8 | 32 | 64 | 126 | Unlimited |
 
-Count a round from insertion in `PROVISIONING` until it reaches `COMPLETED`, `REFUNDED`, `SETTLED_WITH_SKIPS` or `CANCELLED`. Holds and `REFUNDING` still occupy capacity. All four terminal states release a slot. Only `COMPLETED` grows the limit. A refund can contribute to [comparable gas history](#comparable-gas-history) without advancing the ramp. Missing cost observations still require the normal estimation fallback.
+Count a round as active from insertion in `PROVISIONING` until it reaches a terminal state. Holds and `REFUNDING` still occupy capacity. All four terminal states release a slot. `CANCELLED` and [`SETTLED_WITH_SKIPS`](#settling-with-skips) contribute nothing to `c`. The ramp uses the full asset history, independent of the route, sample limit and expense coverage used for [gas estimates](#comparable-gas-history).
 
 Check capacity only when the second endorsement would create a round. Lobbies and reviews reserve nothing. A full asset leaves the first endorsement and review deadline intact. Keep the ramp out of cached assessments and `admissible_routes` so a round occupying the last slot can still open collection, settle or refund. Normal eligibility, budget and provider checks apply even with unlimited capacity.
 
-Operators can [change either setting](#currency-ramp-enforcement) without replacing a policy or resetting history. Re-enabling uses all prior completions, including those while disabled. If a change leaves occupancy at or above the cap, let existing rounds proceed and wait for capacity before admitting another.
+Operators can [change either setting](#currency-ramp-enforcement) without replacing a policy or resetting history. Re-enabling counts all qualifying rounds, including those completed or refunded while disabled. If a change leaves occupancy at or above the cap, let existing rounds proceed and wait for capacity before admitting another.
 
 ### Departures and timeouts
 
@@ -857,18 +870,24 @@ Expose `FeeEstimator.EstimateTransfer(ctx, request)` and `EstimateRound(ctx, req
 
 For a cache hit require matching `provider_asset_id` (including provider, network and account type), execution profile, funding mode, settlement method and payout batching. Include any material deployment or cost-allocation change. If multiple routes apply, retain separate statistics inside the asset entry. A change only to the floor, recovery threshold or policy ID preserves history. Estimate conversion independently.
 
-1. Join each terminal round to **its own** policy, including disabled policies. Select comparable completed settlements and single- and double-refund rounds. Determine completion time from the recorded terminal transition. Order descending by completion time and round ID. Apply one configurable limit of 100 distinct rounds across the three outcomes and all available history, after the compatibility filter and before joining charges. Do not take 100 per outcome or impose a rolling date cutoff.
-2. Load actual charges by submission. Sum each round in a common currency including charged failures and retries. Count an atomic batch once. Keep exceptional returns, abandoned setups, operating transfers and conversion overhead separate for allocation. Avoid counting the same overhead again in the round estimate. Flag incomplete cost records and exclude unusable samples from the denominator. Fall back to simulation and provider estimates if the remaining sample is too small.
+1. Consider `COMPLETED`, `REFUNDED` and [`SETTLED_WITH_SKIPS`](#settling-with-skips) rounds. Join each round to **its own** policy, including disabled policies. Require compatible execution settings.
+2. Sum actual charges for verified pool submissions in a common currency, including charged failures and retries. Count an atomic batch once. A permanently skipped step requires no expense row. Keep exceptional returns, abandoned setups, operating transfers and conversion overhead separate. Defer samples with missing or estimated charges for executed steps.
 3. On ordinary EVM transactions read `gasUsed × effectiveGasPrice` from `eth_getTransactionReceipt`, plus separately charged data fees. For sponsored SCAs use individual `actualGasUsed` and `actualGasCost` by user operation, as in [expense reconciliation](#expenses-and-reconciliation). Calculate per-operation means, median, p95, maximum and count for gas units and costs independently. Track unit-price history separately. Segment by purpose, share and first use for diagnostics.
-4. Record actual mean, median, p95, count and oldest/newest completion time by outcome. To estimate **success** costs from the combined sample, multiply each complete round's cost by its route-specific outcome multiplier **once**, then take the arithmetic mean with one vote per round. Keep actual totals for profitability, reserve calibration and reporting. Track waiting estimates, pending exposure and forced dispatches separately to measure scheduling bias. Compare the last 10, 100 and 1,000 rounds with 30- and 90-day windows. Recheck the active execution settings before publishing a refreshed entry.
+4. Include a `SETTLED_WITH_SKIPS` round only with **positive measured pool gas usage**. On Solana use the observed network fee in lamports. If every step was skipped or usage is zero, exclude the round. If usage is unknown, defer it until evidence arrives. Take the latest 100 eligible rounds across all outcomes by default, ordered by `finished_at` and round ID descending. Fall back to simulation and provider estimates when the sample is too small.
+5. Multiply each round's actual cost by its outcome multiplier **once**, then take the arithmetic mean with one vote per round. Use **2×** for a qualifying `SETTLED_WITH_SKIPS` round, including one paid refund alongside a skip. This replaces any refund multiplier for that round. Apply the same factor separately to measured gas units when estimating full-round usage. Preserve actual costs and gas units for accounting and diagnostics.
 
 | Ethereum USDC, two fresh sponsored SCAs | Planned gas | Multiplier | Success-equivalent gas |
 | --- | ---: | ---: | ---: |
 | Consolidation and atomic payout | 800,000 | 1.0 | 800,000 |
 | One direct refund | 360,000 | 2.2 | 792,000 |
 | Two independent refunds | 720,000 | 1.1 | 792,000 |
+| Only consolidation executed | 342,834 | 2.0 | 685,668 |
+| Only the atomic payout executed | 402,448–453,736 | 2.0 | 804,896–907,472 |
+| One refund executed, the other skipped | 360,000 | 2.0 | 720,000 |
 
-These are bootstrap assumptions. Calibrate per execution route. The estimated 342,834-gas consolidation and 402,448–453,736-gas payout include deployment of B and A respectively. The payout extrapolates a measured two-recipient batch with a simulated third transfer. Each recipient starting with zero USDC added about 17,100 gas in the simulation. About 400,000 gas models the payout alone. Neither the 800,000 estimate nor a historical percentile is a cap. Do not transfer these multipliers to an unbatched, Solana or Bitcoin route without measurement. No public transaction analytics service or prefunded wallet for each token is required.
+Doubling assumes two similarly priced steps. The table shows how the estimate changes depending on which step ran. Calibrate per route, especially when the payout uses three separate transactions. The consolidation and payout estimates include deployment of B and A respectively. The payout extrapolates a measured two-recipient batch with a simulated third transfer. Each recipient starting with zero USDC added about 17,100 gas in the simulation. Neither the 800,000 estimate nor a historical percentile is a cap. Validate the planning figures on other routes before use. No public transaction analytics service or prefunded wallet for each token is required.
+
+Record actual mean, median, p95, count and oldest/newest completion time by outcome for profitability, reserve calibration and reporting. Track waiting estimates, pending exposure and forced dispatches separately to measure scheduling bias. Compare the last 10, 100 and 1,000 rounds with 30- and 90-day windows. Recheck the active execution settings before publishing a refreshed entry.
 
 ### Denomination planning
 
@@ -911,9 +930,9 @@ Use exact decimals and round up only once per transaction to the smallest asset 
 
 **Finality of a skip.** Use the existing [signed wait](#scheduling-payouts-and-refunds) to give prices time to fall. Until the deadline a zero result is provisional. At the deadline or later, require a fresh verifiable estimate on the signed route and independent validation of the calculation by the signer before recording a permanent skip. Honor zero wait. Missing evidence, failed simulation, unavailable sponsorship, insufficient operating funds and unknown broadcasts never establish a skip. Resolve any previous attempt first. A skipped submission has no transaction ID, on-chain execution expense or retry. Its [cost decision](#transaction-cost-decisions) and allocation survive subsequent price changes.
 
-**What $8 covers.** With perfect estimation and full recovery at the signed price, two executed transactions leave at most $8 of estimated network cost with the platform before maintenance. Four separate transactions can leave $16. Two successive one-seat refunds at $4 each consume $8 while the completed count stays zero. A third can bring that to $12. Estimates, actual charges, retries and the realizable value of tokens left in a wallet can diverge.
+**What $8 covers.** With perfect estimation and full recovery at the signed price, two executed transactions leave at most $8 of estimated network cost with the platform before maintenance. Four separate transactions can leave $16. Two successive one-seat refunds at $4 each consume $8 and advance the ramp by two rounds. A third can bring that to $12. Estimates, actual charges, retries and the realizable value of tokens left in a wallet can diverge.
 
-Use the first verified expense as an immediate signal for [denomination planning](#denomination-planning). Before expanding after the first completion, invalidate the prior assessments, reconcile charges and recheck each share using the more conservative of the first comparable cost and the current route estimate. Under the asset promotion lock, queue that refresh and pause new promotions in the terminal transaction. Also reassess on expensive refunds, skips and unexpectedly high charges. Keep incomplete and skipped paths out of normal success averages. Never use expected forfeitures to qualify a share. [Currency ramping](#currency-ramping) limits concurrency. A lifetime subsidy ceiling would additionally require a cumulative asset budget, enforceable bounds on all spending and reservations before commitment.
+Before expanding after the first `COMPLETED` or `REFUNDED` round, invalidate the prior assessments, reconcile charges and recheck each share using the more conservative of the first comparable [normalized cost](#comparable-gas-history) and the current route estimate. Under the asset promotion lock, queue that refresh and pause new promotions in the terminal transaction. Also reassess on expensive refunds, skips and unexpectedly high charges, even when every step was skipped and there is no gas sample. Never use expected forfeitures to qualify a share. [Currency ramping](#currency-ramping) limits concurrency. A lifetime subsidy ceiling would additionally require a cumulative asset budget, enforceable bounds on all spending and reservations before commitment.
 
 ### Scheduling payouts and refunds
 
@@ -2123,7 +2142,8 @@ Use the following filters and ordering for common reads. Include the state predi
 | Browse proposals and memberships | Use `proposals_by_owner` for newest first and `my_memberships` for current seats. Filter out ended memberships on public queries. |
 | Verify an offer | Read the last completed result for each candidate route via `latest_verification`. Compare active policy, expiry and exact units in `admissible_routes`. Use `latest_eligibility` and `price_history`. |
 | Resume a contributor's rounds | Filter `match_participants` by `identity_id` and join `rounds` on `match_id`. The unique key `(identity_id, match_id)` supports this lookup. The primary key `(match_id, seat)` supports reading both seats. |
-| Admit another round | Use `completed_rounds_by_asset` up to the release threshold. Check `active_rounds_by_asset` only while capped. Both indexes use the exact asset UUID. |
+| Admit another round | Use `recent_cost_samples` for completed and refunded rounds up to the release threshold. Check `active_rounds_by_asset` only while capped. Both indexes use the exact asset UUID. |
+| Refresh gas history | Scan `recent_cost_samples` newest first. Check route compatibility and charges by submission, including measured usage for rounds with skips, before counting each sample. |
 | Claim callback work | Resolve `webhook_subscriptions` by provider and returned ID. Use `due_webhooks` for claims and expired leases, `held_webhooks` for review. Match the provider wallet reference through the two scoped unique keys on provisioning and treasury. |
 | Discover payments | Read new ranges from `inbound_streams`, match via `unique_collection_address` and `unique_collection_account`, and claim `due_inbound_scans`. Use the registration and scan job keys to check individual wallets. Look up outstanding receipts and due return reviews independently. |
 | Close collections | Select only `collecting` rounds due by `funding_cutoff` or `position_cutoff` for the relevant network and policy. Revisit gaps with backoff. Use `collecting_rounds` for local diagnostics or bounded recovery. Never translate the active list into a recurring wallet API sweep. |
@@ -3707,7 +3727,7 @@ CREATE INDEX collecting_rounds ON rounds (collect_from, id)
 CREATE INDEX judge_queue ON rounds (judge, funded_at, id)
     WHERE state IN ('funded','judging') AND hold_reason IS NULL;
 CREATE INDEX recent_cost_samples ON rounds (asset_id, finished_at DESC, id DESC)
-    WHERE state IN ('completed','refunded');
+    INCLUDE (state) WHERE state IN ('completed','refunded','settled_with_skips');
 
 CREATE INDEX rounds_by_judge ON rounds (judge, created_at DESC, id);
 CREATE TABLE round_wallets (
@@ -3892,7 +3912,6 @@ A populated `hold_reason` pauses the recorded phase. Expose the phase and a publ
 Use the [currency ramp](#currency-ramping) at insertion only. The state constraint makes `finished_at IS NULL` exact for active rounds. Count up to the release threshold and stop at the first active row that would fill the cap. The upper bound of 61 on `n` keeps both the threshold and twice the largest capped count within signed `bigint`.
 
 ```sql
-CREATE INDEX completed_rounds_by_asset ON rounds (asset_id) WHERE state = 'completed';
 CREATE INDEX active_rounds_by_asset ON rounds (asset_id) WHERE finished_at IS NULL;
 
 -- NULL means unlimited. Turning ramping off skips both round lookups.
@@ -3900,19 +3919,19 @@ CREATE FUNCTION currency_ramp_limit(target_asset uuid) RETURNS bigint
 LANGUAGE plpgsql STABLE STRICT AS $$
 DECLARE
     cutoff bigint;
-    completed bigint;
+    qualifying bigint;
 BEGIN
     SELECT CASE WHEN ramping_enabled THEN 1::bigint << (ramping_max_n + 1) END
     INTO STRICT cutoff FROM assets WHERE id = target_asset;
     IF cutoff IS NULL THEN RETURN NULL; END IF;
 
-    SELECT count(*) INTO completed FROM (
+    SELECT count(*) INTO qualifying FROM (
         SELECT 1 FROM rounds
-        WHERE asset_id = target_asset AND state = 'completed'
+        WHERE asset_id = target_asset AND state IN ('completed','refunded')
         LIMIT cutoff
     ) AS history;
-    IF completed >= cutoff THEN RETURN NULL; END IF;
-    RETURN greatest(1::bigint, 2 * completed);
+    IF qualifying >= cutoff THEN RETURN NULL; END IF;
+    RETURN greatest(1::bigint, 2 * qualifying);
 END $$;
 
 CREATE FUNCTION enforce_currency_ramp() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -5793,32 +5812,38 @@ Use an independent accounting worker. Reconcile every confirmed maintenance payo
 
 For subscriptions and other billing periods use `[period_start, period_end)`. Choose an explicit UTC booking date per line, split across dates when accruing and keep stable unique line keys for retries. Link matched charges and the reconciled invoice line together in one transaction. Never insert a second line for a replaced estimate.
 
-For the [gas service](#comparable-gas-history), the following account-route query groups actual costs without multiplying rows by payout count. Bind asset, provider asset, funding mode, method, batch flag and distinct round limit. Require the same execution profile and validated billing semantics. Choose only terminal rounds whose charges have had time to arrive. Missing, estimated or incomplete expenses leave the result incomplete. Require complete coverage from the charge reconciler before using a sample. Apply multipliers to the returned totals in Go.
+For the [gas service](#comparable-gas-history), the following account-route query groups actual costs without multiplying rows by payout count. Bind asset, provider asset, funding mode, method, batch flag and distinct round limit. Require the same execution profile and validated billing semantics. The inner aggregate rejects rounds without verified pool submissions and requires actual costs for every verified submission. Confirm coverage of charged attempts with the reconciler. Apply multipliers to the returned totals in Go.
 
 ```postgresql
-WITH sample AS (
-    SELECT r.id, r.finished_at,
-           CASE WHEN r.state = 'completed' THEN 'success'
-                WHEN r.funded_at IS NULL THEN 'single_refund'
-                ELSE 'double_refund' END AS outcome
-    FROM rounds r JOIN route_policies rp ON rp.id = r.route_policy_id
-    WHERE r.asset_id = $1 AND r.provider_asset_id = $2
-      AND rp.funding_mode = $3 AND rp.settlement_method = $4
-      AND rp.circle_payout_batch = $5 AND r.state IN ('completed','refunded')
-    ORDER BY r.finished_at DESC, r.id DESC LIMIT $6
-)
-SELECT s.id, s.finished_at, s.outcome,
-       CASE WHEN bool_and(x.id IS NOT NULL AND x.status <> 'estimated'
-                          AND x.total_usd IS NOT NULL)
-            THEN sum(x.total_usd) END AS actual_usd
-FROM sample s
-JOIN payment_submissions b ON b.round_id = s.id AND b.exception_transfer_id IS NULL
-LEFT JOIN transaction_expenses x ON x.submission_id = b.id
-GROUP BY s.id, s.finished_at, s.outcome
-ORDER BY s.finished_at DESC, s.id DESC;
+SELECT r.id, r.finished_at,
+       CASE WHEN r.state = 'settled_with_skips' THEN 'settled_with_skips'
+            WHEN r.state = 'completed' THEN 'success'
+            WHEN r.funded_at IS NULL THEN 'single_refund'
+            ELSE 'double_refund' END AS outcome,
+       fees.actual_usd, fees.gas_used
+FROM rounds r
+JOIN route_policies rp ON rp.id = r.route_policy_id
+JOIN assets a ON a.id = r.asset_id
+CROSS JOIN LATERAL (
+    SELECT sum(x.total_usd) AS actual_usd,
+           CASE WHEN bool_and(x.gas_used IS NOT NULL) THEN sum(x.gas_used) END AS gas_used,
+           CASE WHEN bool_and(x.network_fee_units IS NOT NULL)
+                THEN sum(x.network_fee_units) END AS network_fee_units
+    FROM payment_submissions b
+    LEFT JOIN transaction_expenses x ON x.submission_id = b.id
+    WHERE b.round_id = r.id AND b.exception_transfer_id IS NULL AND b.state = 'verified'
+    HAVING bool_and(x.id IS NOT NULL AND x.status <> 'estimated' AND x.total_usd IS NOT NULL)
+) fees
+WHERE r.asset_id = $1 AND r.provider_asset_id = $2
+  AND rp.funding_mode = $3 AND rp.settlement_method = $4 AND rp.circle_payout_batch = $5
+  AND r.state IN ('completed','refunded','settled_with_skips')
+  AND (r.state <> 'settled_with_skips' OR
+       CASE WHEN a.family = 'solana' THEN fees.network_fee_units > 0
+            ELSE fees.gas_used > 0 END)
+ORDER BY r.finished_at DESC, r.id DESC LIMIT $6;
 ```
 
-Audit `settled_with_skips` separately so an unexecuted step never appears as a zero-cost success. Use the same sampled IDs for per-purpose charge statistics. Count real attempts and aggregate gas units only where available. Keep the normalized estimate, actual costs and latest live estimates in separate fields. Recompute when late charges or corrections arrive.
+Use the same sampled IDs for per-purpose charge statistics. Group `settled_with_skips` separately so the service can compare the 2× estimate with completed rounds on the same route. Count real attempts and aggregate gas units only where available. Keep the normalized estimate, actual costs and latest live estimates in separate fields. Recompute when late charges or corrections arrive.
 
 ### Daily and monthly reporting views
 
@@ -6204,7 +6229,7 @@ Require **three stages** before production approval. First run local determinist
 | Internal judges | Allow external Ed25519 assignments. Reject internal public claims, decisions and management even with valid proofs. Test missing secret, swapped ciphertext, revoked key during inference, malformed output, prompt injection, expired lease, lost receipt response and competing workers. Verify a new model affects only later listings. |
 | Price worker | Simulate lease loss mid-batch. Reject stale writes and duplicate reservations. One hundred same-key misses cause one local refresh. Expire a source despite a warm cache. Test listed, off and required modes, a missing global observation and excess divergence. A local and exchange match alone cannot overrule the guard. |
 | Swap parameters | Vary size and target. Check 100 bps becomes 10,000 ppm on all EVM calls and no taker on indicative prices. Invalidate cached results on tolerance changes. At 8,000 bps recovery still enforce the absolute floor and margin. A firm quote has its own expiry and authorized taker. |
-| Gas history | Mix 101 compatible rounds across retired policies and all outcomes. Exclude incompatible methods before limiting. Count charged retries and an atomic batch once. Check equal round weights, multipliers and unchanged actuals. Verify sparse fallback and forced-deadline costs. |
+| Gas history | Mix 101 comparable completed and refunded rounds across retired policies. Add newer cancellations, incompatible routes, all-skipped rounds with unrelated return charges, zero usage and incomplete expenses. Verify they leave room for 100 eligible rounds. Check that consolidation alone, payout alone and one paid refund alongside a skip each contribute one sample at 2×. Count charged retries and an atomic batch once. Check unchanged actuals, ordinary multipliers, sparse fallback and independent ramp counts. |
 | [Currency ramping](#currency-ramping) | Race two matches for the last slot in separate sessions. Test both lock orders with first-writer commit and rollback. Check that a rejected promotion leaves only the first endorsement and no new receipt, wallet, reservation or event. Let the admitted round reach collection while full. Cancel it and retry the waiting command before expiry. |
 | [Transaction cost recovery](#transaction-cost-recovery) | Exercise all four combinations of sent and skipped consolidation and payout for both batching modes. Check one skipped refund alongside one paid refund, a late return and the exact $4 and zero-net boundaries. Reject stale observations, early skips, altered prices, mixed consent, duplicate decisions, missing plans and attempted sends after a skip. Verify net progress, the two treasury components, retained units, conservation and no ramp advance on a skipped step. |
 | Scheduling | Check both 86,400-second defaults on account networks and Bitcoin, explicit zero, different payout and refund limits, omitted signed fields and an override above 86,400. Race two repricers. Preserve the first deadline after consolidation, crash or hold. Test one tick before and at the deadline, missing market data, sponsorship loss and exhausted preferences. A hard BTC cap still blocks an excessive fee after 24 hours. Honor the outcome even at a loss. |
@@ -6400,7 +6425,7 @@ This is a fresh-install reference. For an existing deployment apply the [ordered
 
 **Upgrade details.** Backfill verified CAIP keys with collision checks while preserving all existing primary keys. Map the old single policy counter to both new counters initially and require fresh evidence of each new check. Separate native and token verification modes. Rebuild local and global observations from validated sources. Keep stale passes unavailable. Translate the previous platform-operated judge mode to `internal` in new records, retaining old signed bytes. Only provision active internal judges with their real persistent keys and reviewed model revisions. Never invent a past configuration or silently change an assignment.
 
-For [currency ramping](#currency-ramp-enforcement), verify terminal timestamps first. Add the two asset columns with their defaults, update the `fixed_asset` trigger's mutable field list and install both partial indexes, functions and the insert trigger. Deploy the promotion lock order and conflict handling with the guard. Use existing rounds directly. Review assets already at capacity before resuming promotion. Existing rounds retain their state and terms.
+For [currency ramping](#currency-ramp-enforcement), verify terminal timestamps first. Add the two asset columns with their defaults, update the `fixed_asset` trigger's mutable field list and install the functions, insert trigger and `active_rounds_by_asset` index. Rebuild `recent_cost_samples` to cover all three gas history states. Keep the explicit completed and refunded filter in `currency_ramp_limit`. On an existing installation replace that function and retire the old completed-only index. Preview the new limits before activation since past refunds count immediately. Deploy the promotion lock order and conflict handling with the guard. Existing rounds retain their state and terms.
 
 For [v8 cost recovery](#cost-recovery-consent), keep the v7 renderer and payment paths. Install the new states, consent and plan constraints, views, signer checks and reconciliation together. Set historical `payouts.skipped` to false. Enable new templates only after verifying both signing clients, sponsor disclosures, the judge's fee terms, operational permission to retain balances and the legal treatment of permanent assignments for each supported jurisdiction. Rehearse clock expiry, unavailable evidence, delayed confirmations and crashes across each step. Roll back new offers independently of work already authorized.
 
@@ -6423,7 +6448,7 @@ awk '/^```sql$/ { sql=1; next } /^```$/ { sql=0 } sql' ARCHITECTURE5.md |
   psql -X -v ON_ERROR_STOP=1 --single-transaction -f - "$DATABASE_URL"
 ```
 
-Run the settlement arithmetic and currency ramp regressions in a new session on the same disposable database. They cover the $4 threshold, unit rounding, skipped steps, fixed allocations, all completion counts through 65, asset isolation and custom exponents. Both roll back their fixtures.
+Run the settlement and currency ramp regressions in a new session on the same disposable database. They cover the $4 threshold, unit rounding, fixed allocations, terminal states with and without skips, combined completed and refunded counts through 65, asset isolation and custom exponents. Both roll back their fixtures.
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 -f tests/currency_ramping.sql "$DATABASE_URL"
