@@ -78,27 +78,40 @@ END $$;
 
 -- Exercise the settlement guards and cache without provider or wallet fixtures.
 CREATE TEMP TABLE rounds AS SELECT * FROM rounds WITH NO DATA;
+ALTER TABLE rounds
+    ALTER COLUMN finalized SET DEFAULT false,
+    ALTER COLUMN state_entered_at SET DEFAULT clock_timestamp(),
+    ALTER COLUMN finalization_timeout_seconds SET DEFAULT 86400,
+    ALTER COLUMN finalization_interval_seconds SET DEFAULT 60,
+    ALTER COLUMN finalization_max_exponent SET DEFAULT 16,
+    ALTER COLUMN finalization_generation SET DEFAULT 0;
 CREATE TEMP TABLE deposits AS SELECT * FROM deposits WITH NO DATA;
 CREATE TEMP TABLE payouts AS SELECT * FROM payouts WITH NO DATA;
 CREATE TEMP TABLE payment_submissions AS SELECT * FROM payment_submissions WITH NO DATA;
 CREATE TEMP TABLE outcomes AS SELECT * FROM outcomes WITH NO DATA;
-CREATE TEMP TABLE assets AS SELECT id, family FROM assets WITH NO DATA;
+CREATE TEMP TABLE assets AS SELECT id, family, network_id FROM assets WITH NO DATA;
+CREATE TEMP TABLE asset_prices AS SELECT * FROM asset_prices WITH NO DATA;
+CREATE TEMP TABLE execution_estimates AS SELECT * FROM execution_estimates WITH NO DATA;
 CREATE TEMP TABLE bitcoin_fee_allocations AS SELECT * FROM bitcoin_fee_allocations WITH NO DATA;
 CREATE TEMP TABLE transaction_expenses AS
-    SELECT submission_id, tx_hash, status, network_fee_usd, sponsorship_fee_usd, tax_usd
+    SELECT submission_id, tx_hash, status, network_fee_usd, sponsorship_fee_usd, tax_usd,
+           id, bitcoin_spend_id, bitcoin_price_id, network_fee_units, incurred_at, network_id
     FROM transaction_expenses WITH NO DATA;
+ALTER TABLE transaction_expenses ALTER COLUMN id SET DEFAULT gen_random_uuid();
+CREATE TRIGGER valid_execution_expense BEFORE INSERT OR UPDATE ON transaction_expenses
+    FOR EACH ROW EXECUTE FUNCTION check_execution_expense();
 
 CREATE TRIGGER valid_round BEFORE UPDATE ON rounds
     FOR EACH ROW EXECUTE FUNCTION check_round_transition();
-CREATE TRIGGER derive_pool_cost BEFORE INSERT OR UPDATE OF state, cached_pool_cost_usd ON rounds
+CREATE TRIGGER derive_pool_cost BEFORE INSERT OR UPDATE OF state, finalized, cached_pool_cost_usd ON rounds
     FOR EACH ROW EXECUTE FUNCTION set_cached_pool_cost();
 CREATE TRIGGER refresh_pool_cost AFTER INSERT OR UPDATE OR DELETE ON transaction_expenses
     FOR EACH ROW EXECUTE FUNCTION refresh_expense_rounds();
 
 CREATE FUNCTION pg_temp.reject_transition(target uuid, next_state text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
-    UPDATE rounds SET state = next_state, finished_at = CASE WHEN next_state IN
-        ('completed','refunded','settled_with_skips') THEN now() END WHERE id = target;
+    UPDATE rounds SET state = next_state, finalized = next_state IN
+        ('completed','refunded','settled_with_skips') WHERE id = target;
     ASSERT false, 'unexpected transition to ' || next_state;
 EXCEPTION WHEN raise_exception THEN NULL;
 END $$;
@@ -117,8 +130,15 @@ DECLARE
     unrelated uuid := gen_random_uuid();
     single_refund uuid := gen_random_uuid();
     single_payment uuid := gen_random_uuid();
+    btc_network uuid := gen_random_uuid();
+    spend uuid := gen_random_uuid();
+    attempt uuid := gen_random_uuid();
+    timed_out uuid;
+    closed_at timestamptz;
+    schedule timestamptz;
+    test_case record;
 BEGIN
-    INSERT INTO assets VALUES (asset, 'evm'), (btc, 'bitcoin');
+    INSERT INTO assets VALUES (asset, 'evm', gen_random_uuid()), (btc, 'bitcoin', btc_network);
     FOR steps IN SELECT * FROM (VALUES
         ('verified', 'verified', 'completed',          5.25),
         ('verified', 'skipped',  'settled_with_skips', 0.75),
@@ -159,15 +179,28 @@ BEGIN
             -- A known consolidation cost cannot mask a missing payout expense.
             ASSERT calculate_pool_cost_usd(award) IS NULL;
             PERFORM pg_temp.reject_transition(award, 'completed');
-            INSERT INTO transaction_expenses VALUES (payout, 'tx-payout', 'observed', 4.25, 0.25, NULL);
+            INSERT INTO execution_estimates (id, submission_id, estimated_execution_usd)
+            VALUES (attempt, payout, 1.20);
+            INSERT INTO transaction_expenses (id, submission_id, tx_hash, status, network_fee_usd)
+            VALUES (attempt, payout, 'tx-payout', 'estimated', 1.10);
+            ASSERT calculate_pool_cost_usd(award) IS NULL;
+            ASSERT (SELECT sum(best_available_usd) = 1.95 AND sum(estimated_attempts) = 1
+                    FROM pool_submission_costs(award));
+            BEGIN
+                UPDATE rounds SET state = 'completed' WHERE id = award;
+                ASSERT false, 'premature expense timeout';
+            EXCEPTION WHEN raise_exception THEN NULL;
+            END;
+            UPDATE transaction_expenses SET status = 'observed', network_fee_usd = 4.25,
+                sponsorship_fee_usd = 0.25 WHERE id = attempt;
             ASSERT (SELECT cached_pool_cost_usd IS NULL FROM rounds WHERE id = award);
         END IF;
         PERFORM pg_temp.reject_transition(award, 'refunded');
         PERFORM pg_temp.reject_transition(award,
             CASE WHEN steps.terminal = 'completed' THEN 'settled_with_skips' ELSE 'completed' END);
-        UPDATE rounds SET state = pool_terminal_state(id), finished_at = now() WHERE id = award;
-        ASSERT (SELECT state = steps.terminal AND cached_pool_cost_usd = steps.cost
-                AND finalize_after IS NULL FROM rounds WHERE id = award);
+        UPDATE rounds SET state = pool_terminal_state(id), finalized = true WHERE id = award;
+        ASSERT (SELECT state = steps.terminal AND finalized AND cached_pool_cost_usd = steps.cost
+                AND finalize_after IS NULL AND next_check_at IS NULL FROM rounds WHERE id = award);
     END LOOP;
 
     -- A refund with a skipped sibling needs the actual cost of the paid operation.
@@ -199,7 +232,7 @@ BEGIN
     UPDATE rounds SET hold_reason = 'review' WHERE id = refunds;
     PERFORM pg_temp.reject_transition(refunds, 'settled_with_skips');
     UPDATE rounds SET hold_reason = NULL WHERE id = refunds;
-    UPDATE rounds SET state = pool_terminal_state(id), finished_at = now() WHERE id = refunds;
+    UPDATE rounds SET state = pool_terminal_state(id), finalized = true WHERE id = refunds;
     ASSERT (SELECT state = 'settled_with_skips' AND cached_pool_cost_usd = 2.01 FROM rounds WHERE id = refunds);
 
     -- Corrections can change actual cost but cannot leave a terminal round uncovered.
@@ -230,10 +263,105 @@ BEGIN
     PERFORM pg_temp.reject_transition(single_refund, 'refunded');
     UPDATE rounds SET state = 'finalizing' WHERE id = single_refund;
     PERFORM pg_temp.reject_transition(single_refund, 'refunded');
-    INSERT INTO bitcoin_fee_allocations (submission_id, tx_id, fee_sats) VALUES (single_payment, 'tx-btc', 123);
+    INSERT INTO bitcoin_fee_allocations (submission_id, spend_id, tx_id, fee_sats)
+    VALUES (single_payment, spend, 'tx-btc', 600);
+    INSERT INTO transaction_expenses (submission_id, bitcoin_spend_id, tx_hash, network_id,
+        network_fee_units, incurred_at, status, sponsorship_fee_usd, tax_usd)
+    VALUES (single_payment, spend, 'tx-btc', btc_network, 600, now(), 'estimated', 0, 0);
+    PERFORM pg_temp.reject_transition(single_refund, 'refunded');
+    INSERT INTO asset_prices (id, asset_id, price_role, price_usd, observed_at, expires_at)
+    VALUES (1, btc, 'primary', 100000, now(), now() + interval '1 hour');
+    BEGIN
+        UPDATE transaction_expenses SET bitcoin_price_id = 1, status = 'observed', network_fee_usd = 0
+        WHERE bitcoin_spend_id = spend;
+        ASSERT false, 'a deducted miner fee still has a cost';
+    EXCEPTION WHEN raise_exception THEN NULL;
+    END;
+    UPDATE transaction_expenses SET bitcoin_price_id = 1, status = 'observed', network_fee_usd = 0.60
+    WHERE bitcoin_spend_id = spend;
     PERFORM pg_temp.reject_transition(single_refund, 'settled_with_skips');
-    UPDATE rounds SET state = pool_terminal_state(id), finished_at = now() WHERE id = single_refund;
-    ASSERT (SELECT state = 'refunded' AND cached_pool_cost_usd = 0 FROM rounds WHERE id = single_refund);
+    UPDATE rounds SET state = pool_terminal_state(id), finalized = true WHERE id = single_refund;
+    ASSERT (SELECT state = 'refunded' AND cached_pool_cost_usd = 0.60 FROM rounds WHERE id = single_refund);
+
+    -- The net maintenance output already includes both deductions. Value each spend once.
+    award := gen_random_uuid();
+    consolidation := gen_random_uuid();
+    payout := gen_random_uuid();
+    INSERT INTO rounds (id, asset_id, state, settlement_method)
+    VALUES (award, btc, 'settling', 'consolidate');
+    INSERT INTO outcomes (round_id, kind) VALUES (award, 'award');
+    INSERT INTO payment_submissions (id, round_id, purpose, state, tx_id) VALUES
+        (consolidation, award, 'consolidate', 'verified', 'btc-consolidation'),
+        (payout, award, 'award_and_fees', 'verified', 'btc-batch');
+    INSERT INTO payouts (round_id, submission_id, kind, state)
+    SELECT award, payout, kind, 'confirmed'
+    FROM unnest(ARRAY['award','maintenance_fee','judge_fee']) AS kind;
+    INSERT INTO bitcoin_fee_allocations (submission_id, spend_id, tx_id, fee_sats) VALUES
+        (consolidation, gen_random_uuid(), 'btc-consolidation', 500),
+        (payout, gen_random_uuid(), 'btc-batch', 1000);
+    INSERT INTO transaction_expenses (submission_id, bitcoin_spend_id, tx_hash, network_id,
+        network_fee_units, incurred_at, status, sponsorship_fee_usd, tax_usd, bitcoin_price_id, network_fee_usd)
+    SELECT submission_id, spend_id, tx_id, btc_network, fee_sats, now(), 'observed', 0, 0, 1,
+           CASE WHEN submission_id = consolidation THEN 0.50 ELSE 1.00 END
+    FROM bitcoin_fee_allocations WHERE submission_id IN (consolidation, payout);
+    UPDATE rounds SET state = 'finalizing' WHERE id = award;
+    UPDATE rounds SET state = pool_terminal_state(id), finalized = true WHERE id = award;
+    ASSERT (SELECT state = 'completed' AND cached_pool_cost_usd = 1.50 FROM rounds WHERE id = award);
+
+    -- Start just after the deadline without changing clocks or sleeping.
+    FOR test_case IN SELECT * FROM (VALUES
+        ('award', false, 'completed', 60, 6),
+        ('refund', false, 'refunded', 64, 7),
+        ('refund', true, 'settled_with_skips', 300, 9)
+    ) AS cases(kind, has_skip, terminal, fixed_seconds, exponent)
+    LOOP
+        timed_out := gen_random_uuid();
+        paid := gen_random_uuid();
+        INSERT INTO rounds (id, asset_id, state, state_entered_at, finalize_after, finalization_interval_seconds)
+        VALUES (timed_out, asset, 'finalizing', now() - interval '24 hours', now(), test_case.fixed_seconds);
+        INSERT INTO outcomes (round_id, kind) VALUES (timed_out, test_case.kind);
+        INSERT INTO payment_submissions (id, round_id, purpose, state, tx_id)
+        VALUES (paid, timed_out, CASE WHEN test_case.kind = 'award' THEN 'award_and_fees' ELSE 'refund' END,
+                'verified', 'late-tx');
+        IF test_case.has_skip THEN
+            INSERT INTO payment_submissions (id, round_id, purpose, state)
+            VALUES (gen_random_uuid(), timed_out, 'refund', 'skipped');
+        END IF;
+        UPDATE rounds SET state = pool_terminal_state(id) WHERE id = timed_out
+        RETURNING finished_at, finalize_after INTO closed_at, schedule;
+        ASSERT schedule = closed_at + (1 << test_case.exponent) * interval '1 second';
+        ASSERT (SELECT state = test_case.terminal AND NOT finalized AND cached_pool_cost_usd IS NULL
+                   AND finalization_backoff_exponent = test_case.exponent AND next_check_at = schedule
+                   AND finalization_generation = 1 FROM rounds WHERE id = timed_out);
+        PERFORM pg_temp.reject_transition(timed_out, 'finalizing');
+        PERFORM pg_temp.reject_transition(timed_out, test_case.terminal);
+        BEGIN
+            UPDATE rounds SET state_entered_at = now() - interval '1 second' WHERE id = timed_out;
+            ASSERT false, 'edited state entry on a retry';
+        EXCEPTION WHEN raise_exception THEN NULL;
+        END;
+        INSERT INTO transaction_expenses VALUES (paid, 'late-tx', 'observed', 0.45, NULL, NULL);
+        ASSERT (SELECT NOT finalized AND cached_pool_cost_usd IS NULL AND finalize_after = schedule
+                FROM rounds WHERE id = timed_out);
+        UPDATE transaction_expenses SET sponsorship_fee_usd = 0.05 WHERE submission_id = paid;
+        UPDATE rounds SET hold_reason = 'review' WHERE id = timed_out;
+        PERFORM pg_temp.reject_transition(timed_out, test_case.terminal);
+        ASSERT (SELECT finalization_generation = 2 AND finalize_after = schedule
+                FROM rounds WHERE id = timed_out);
+        UPDATE rounds SET hold_reason = NULL WHERE id = timed_out;
+        UPDATE rounds SET finalized = true WHERE id = timed_out AND NOT finalized;
+        ASSERT (SELECT state = test_case.terminal AND finalized AND cached_pool_cost_usd = 0.50
+                   AND state_entered_at = closed_at AND finished_at = closed_at AND finalize_after IS NULL
+                   AND next_check_at IS NULL AND finalization_backoff_exponent IS NULL
+                FROM rounds WHERE id = timed_out);
+        UPDATE rounds SET finalized = true WHERE id = timed_out AND NOT finalized;
+        ASSERT NOT FOUND;
+        BEGIN
+            UPDATE rounds SET finalized = false WHERE id = timed_out;
+            ASSERT false, 'financial finalization reversed';
+        EXCEPTION WHEN raise_exception THEN NULL;
+        END;
+    END LOOP;
 
     UPDATE rounds SET cached_pool_cost_usd = 999 WHERE id = refunds;
     ASSERT (SELECT cached_pool_cost_usd = 0 FROM rounds WHERE id = refunds);
