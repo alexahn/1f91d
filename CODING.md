@@ -109,6 +109,13 @@ invariants with constraints where possible. Add numbered migrations under
 `migrations/` and leave applied migrations intact. Test both a fresh install
 and an upgrade from the previous schema.
 
+Prefer the `cached_` prefix for values copied or aggregated from other rows
+to speed up reads. For example, [`rounds.cached_pool_cost_usd`](ARCHITECTURE5.md#cached-pool-cost)
+stores the sum of qualifying transaction expenses. Document the source records,
+when to refresh the value, and how to rebuild it. Keep ordinary names for
+columns PostgreSQL generates from the same row, such as
+`transaction_expenses.total_usd`.
+
 Follow [one command, one result](ARCHITECTURE1.md#one-command-one-result)
 for state changes. Keep each Read Committed transaction short and use the
 [same transaction handle](https://go.dev/doc/database/execute-transactions)

@@ -112,7 +112,9 @@ The service should return the expected proceeds and minimum proceeds, leaving th
 
 Use the **latest 100 comparable rounds across all available history**. Include `COMPLETED`, `REFUNDED` and eligible [`SETTLED_WITH_SKIPS` rounds](ARCHITECTURE5.md#comparable-gas-history). Require [compatible execution settings](#8-gas-cost-history-across-route-policy-changes) and actual charges for all verified pool submissions before applying the configurable sample limit. A rolling 30-day view can help monitor costs. Inactive assets keep their older observations.
 
-For `SETTLED_WITH_SKIPS`, require positive measured gas usage or, on Solana, a positive measured network fee. Ignore skipped submissions and exceptional returns. If both consolidation and payout were skipped, the round contributes no sample. Defer rounds with missing usage evidence. Only `COMPLETED` and `REFUNDED` advance [currency ramping](ARCHITECTURE5.md#currency-ramping).
+For `SETTLED_WITH_SKIPS`, require positive measured gas usage or, on Solana, a positive measured network fee. Ignore skipped submissions and exceptional returns. If both consolidation and payout were skipped, the round contributes no sample. Defer rounds with missing usage evidence.
+
+[Currency ramping](ARCHITECTURE5.md#currency-ramping) counts every `COMPLETED` and `REFUNDED` round. A `SETTLED_WITH_SKIPS` round counts once when [`rounds.cached_pool_cost_usd`](ARCHITECTURE5.md#cached-pool-cost) is positive. The ramp uses lifetime history across routes. The cached amount can include only part of a round's expenses, so the gas service still checks individual charges and usage before sampling.
 
 Refunds usually cost less than a successful settlement. Averaging raw costs would lower the estimate whenever refunds became more frequent, even if settlement costs stayed constant. Apply a multiplier to each round’s total to estimate what a successful settlement would have cost. This lets infrequently traded assets use refund history as well as successful rounds.
 
