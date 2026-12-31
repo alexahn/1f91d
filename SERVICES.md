@@ -108,36 +108,41 @@ The service should return the expected proceeds and minimum proceeds, leaving th
 
 ## 5. Gas service
 
-I like your idea of using the last *n* rounds. It builds directly on our research in [GAS2.md](GAS2.md#7-using-our-own-historical-transaction-data).
+### Estimating settlement costs with refund multipliers
 
-I would initially use the **last 100 comparable rounds within the previous 30 days** and calculate several statistics.
+Use the **latest 100 comparable rounds across all available history**, combining successful settlements, single refunds and double refunds in one sample. Filter by [compatible execution settings](#8-gas-cost-history-across-route-policy-changes) before applying the configurable sample limit. A rolling 30-day view can help monitor costs. Inactive assets keep their older observations.
 
-| Metric | Purpose |
-|---|---|
-| Average transaction cost | Expected operating expense |
-| Median transaction cost | Typical expense |
-| 95th-percentile transaction cost | Conservative budgeting |
-| Average gas consumed | Detect changes in execution requirements |
-| Sample count | Assess confidence |
+Refunds usually cost less than a successful settlement. Averaging raw costs would lower the estimate whenever refunds became more frequent, even if settlement costs stayed constant. Apply a multiplier to each round’s total to estimate what a successful settlement would have cost. This lets infrequently traded assets use refund history as well as successful rounds.
 
-For ordinary EVM transactions, calculate each transaction's actual execution cost individually.
+#### Initial multipliers for Ethereum USDC
+
+The [gas planning estimates](GAS2.md#gas-for-a-complete-round) assume two fresh Circle smart contract accounts and [batched payouts](ARCHITECTURE4.md#circle-payout-batch). A double refund sends one transfer from each wallet.
+
+| Round outcome | Estimated gas | Multiplier | Normalized gas |
+|---|---:|---:|---:|
+| Successful settlement | 800,000 | 1.0 | 800,000 |
+| Single refund | 360,000 | 2.2 | 792,000 |
+| Double refund | 720,000 | 1.1 | 792,000 |
+
+Both multipliers bring the refund estimate to 792,000 gas, 1% below the planned 800,000. These figures are planning assumptions. Configure multipliers per execution route and calibrate them against production data. Other networks, account types and unbatched payouts may require different ratios.
+
+#### Calculation and reporting
+
+Sum each round’s actual transaction costs in the same currency, including fees paid for retries. Count a batch fee once even when it covers three recipients. Apply the multiplier once to the round total. Each sampled round carries equal weight.
 
 ```text
-transaction_cost = gas_used × effective_gas_price
-
-average_cost = sum(transaction_costs) / transaction_count
+round_cost = sum(actual_transaction_costs)
+normalized_round_cost = round_cost × outcome_multiplier
+estimated_round_cost = sum(normalized_round_costs) / sample_count
 ```
 
-For sponsored smart accounts, use the individual operation's `actualGasCost` where available, since a blockchain transaction can contain multiple unrelated operations. [ERC-7769](https://eips.ethereum.org/EIPS/eip-7769)
+**Preserve actual expenses.** Use normalized costs only to estimate successful settlement costs. Use the original charges for financial reporting and profitability calculations. Retain the actual mean, median and 95th percentile by outcome for calibration and [reserve planning](ARCHITECTURE4.md#reserve-before-spending). Refunds earn no maintenance revenue.
 
-I would also calculate total costs per round by summing its individual transactions, keeping payouts and refunds separate.
+For ordinary EVM transactions, execution cost is `gas_used × effective_gas_price`. Include any separately charged rollup data fee once. For sponsored smart accounts, use the individual operation's [`actualGasCost`](https://eips.ethereum.org/EIPS/eip-7769) when available. A bundled transaction may include unrelated operations.
 
-There are two important exceptions.
+Record the sample count and the oldest and newest completion times. For diagnostics, retain the mean, median and 95th percentile of individual transaction costs. Track average gas consumed separately from gas prices to distinguish changes in execution requirements from changes in network prices. See [historical transaction analysis](GAS2.md#7-using-our-own-historical-transaction-data).
 
-- **New assets** have no historical data. Use our existing Anvil and provider estimation strategy until sufficient observations accumulate.
-- **Current network congestion** can differ substantially from historical averages. Retain live fee estimation before submitting actual transactions.
-
-Historical expenses are particularly useful for determining which denominations we should offer.
+If the combined sample is empty or insufficient, use a provider estimate such as Circle’s `estimateFee` or an applicable Anvil simulation. Keep [live fee checks](ARCHITECTURE4.md#circle-gas-station) before commitment and submission even when the historical sample is full.
 
 ## 6. Recommended Go structure
 
@@ -277,18 +282,25 @@ We already distinguish these in the `payment_submissions.purpose` column.
 
 Different operations may consume different amounts of gas. For example, a combined three-recipient payout could consume substantially more gas than a single refund.
 
-However, **if our objective is to determine the average cost of an entire round, we don't necessarily need operation in the cache key.**
-
-We could instead cache a structure containing all the relevant statistics for that asset and payment route.
+Keep the [normalized settlement estimate](#estimating-settlement-costs-with-refund-multipliers) and the actual costs by outcome in one cache entry for the asset and payment route. The operation and outcome do not need separate cache keys.
 
 ```go
+type RoundCostStatistics struct {
+    AverageRoundCost Money
+    MedianRoundCost  Money
+    P95RoundCost     Money
+    SampleCount      int
+    OldestRoundAt    time.Time
+    NewestRoundAt    time.Time
+}
+
 type GasStatistics struct {
     AverageConsolidationCost Money
     AveragePayoutCost        Money
-    AverageRefundCost        Money
-    AverageRoundCost         Money
-    P95RoundCost             Money
-    SampleCount              int
+    NormalizedSettlement     RoundCostStatistics
+    ActualSettlement         RoundCostStatistics
+    ActualSingleRefund       RoundCostStatistics
+    ActualDoubleRefund       RoundCostStatistics
     UpdatedAt                time.Time
 }
 ```
@@ -357,7 +369,7 @@ type GasCache map[AssetID]GasCacheEntry
 
 1. Look up the entry by `asset_id`. Store the execution settings used to calculate the statistics alongside the value. Reuse a fresh entry only when those settings match the selected route.
 2. On a miss, expiry or incompatible change, select rounds for the asset. Join each round to its own policy using `r.route_policy_id = rp.id`, including disabled and superseded policies. Compare the execution settings identified above.
-3. Apply the sample limit **after** filtering for compatibility. Use up to the latest 100 comparable rounds within 30 days, keep payouts and refunds separate, and record sample counts. Use the estimation fallback in [section 5](#5-gas-service) when history is insufficient.
+3. Order compatible, finalized rounds across all three outcomes by completion time descending, breaking ties by round ID. Apply one limit (default 100) to distinct rounds across all history, then load their charges. Apply the [route’s multipliers](#initial-multipliers-for-ethereum-usdc) and compute one settlement estimate. Group the original costs by outcome for diagnostics.
 4. Replace the entry for `asset_id` only if the execution settings still match when the refresh completes. A change to recoverability alone leaves the cached gas statistics valid.
 
 If several routes become active for one asset, the service can keep separate statistics for each execution configuration within that asset's entry.

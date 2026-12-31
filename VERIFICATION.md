@@ -390,3 +390,196 @@ I would adopt a **hybrid approach**.
 Under this design, production would consume approved technical verification results and continuously evaluate economic eligibility. We would avoid repeating expensive technical simulations simply because an asset is being deployed to production.
 
 The remaining tradeoff is that testnet verification cannot guarantee production-specific provider behavior. We can manage that risk through read-only configuration checks, conservative initial limits and operational monitoring.
+
+---
+
+# Automated Verification and Approval of Native, Issued, Wrapped, and Bridged Assets
+
+Yes, **USDC on Ethereum is an ERC-20 token**, and it can go through our standard ERC-20 verification process.
+
+I think my previous categorization introduced an unnecessary distinction for our architecture.
+
+## 1. What is an issuer-native stablecoin?
+
+The term describes who issues the currency on a particular network. ERC-20 describes its technical implementation.
+
+For example, Circle directly issues USDC on Ethereum. Circle considers this native USDC, even though it is implemented as an ERC-20 contract.
+
+| Currency | Network | Technical implementation | Issuance |
+|---|---|---|---|
+| ETH | Ethereum | Native coin | Blockchain protocol |
+| USDC | Ethereum | ERC-20 | Circle |
+| USDC | Avalanche | ERC-20 | Circle |
+| USDC.e | Avalanche | ERC-20 | Avalanche Bridge |
+| WETH | Ethereum | ERC-20 | Wrapping contract |
+| USDC | Solana | SPL | Circle |
+| USDC | Arc | Native currency and ERC-20 interface | Circle |
+
+Circle documents this distinction in its [Ethereum USDC documentation](https://www.circle.com/multi-chain-usdc/ethereum) and [comparison of USDC and USDC.e on Avalanche](https://help.circle.com/support/en/usdc-on-avalanche-vs-usdc-e?id=kb_article_view&sysparm_article=KB0010587).
+
+The word *native* is unfortunately overloaded in cryptocurrency terminology.
+
+For our purposes, I would use **network-native currency** when referring to ETH, AVAX, POL and other blockchain-level currencies, and **issuer-issued token** when discussing provenance.
+
+## 2. Can wrapped and bridged currencies undergo our usual automated verification?
+
+**Yes.** A wrapped or bridged ERC-20 token can undergo exactly the same technical verification process as any other ERC-20 token.
+
+Consider the following currencies on Ethereum.
+
+| Currency | ERC-20 | Standard automated verification applicable |
+|---|:---:|---|
+| USDC | ✅ | ✅ |
+| USDT | ✅ | ✅ |
+| DAI | ✅ | ✅ |
+| WETH | ✅ | ✅ |
+| WBTC | ✅ | ✅ |
+| Wrapped AVAX | ✅ | ✅ |
+| POL | ✅ | ✅ |
+| Arbitrary XYZ | ✅ | ✅ |
+| ETH | ❌ | Separate native currency verification |
+
+All ERC-20 representations can be evaluated using our existing pipeline.
+
+```text
+Discover contract
+       │
+       ▼
+Verify CoinGecko listing
+       │
+       ▼
+Verify contract implementation
+       │
+       ▼
+Verify wallet provider compatibility
+       │
+       ▼
+Simulate deposits and transfers
+       │
+       ▼
+Simulate settlement and refunds
+       │
+       ▼
+Verify pricing and liquidity
+       │
+       ▼
+Verify maintenance fee conversion
+       │
+       ▼
+Determine eligible denominations
+```
+
+We don't need an independent registration pipeline for wrapped or bridged assets.
+
+## 3. Is there anything special about wrapped and bridged currencies?
+
+There is an additional economic risk that our existing transfer simulations cannot establish.
+
+Suppose we support wrapped AVAX on Ethereum.
+
+Our automated verification might establish that:
+
+- The token can be received.
+- The token can be transferred.
+- Circle can manage it.
+- The settlement executes correctly.
+- The token has sufficient exchange liquidity.
+- The maintenance fee covers our expenses.
+
+However, a successful simulation cannot independently establish that the bridge maintaining the wrapped token is solvent or will remain secure.
+
+The wrapped token could lose its backing and consequently its market value.
+
+Similar risks exist for other currencies.
+
+| Currency | External risk |
+|---|---|
+| USDC | Issuer solvency and reserve management |
+| USDT | Issuer solvency and reserve management |
+| WBTC | Custodian and underlying BTC reserves |
+| Bridged AVAX | Bridge security and backing |
+| Arbitrary ERC-20 | Contract administration and market manipulation |
+
+I would treat these as economic risk considerations within our existing verification and monitoring system. I don't think they inherently justify a separate registration mechanism.
+
+## 4. Are there currencies that cannot undergo automatic verification?
+
+Yes. We need to distinguish between the asset's network and its technical standard.
+
+Our launch networks accommodate several different verification mechanisms.
+
+| Asset standard | Examples | Verification mechanism |
+|---|---|---|
+| Native EVM currency | ETH, AVAX, POL, MON | Native EVM verification |
+| ERC-20 | USDC, WETH, WBTC, DAI | ERC-20 verification |
+| Native Solana currency | SOL | Solana native verification |
+| SPL | Solana USDC, other SPL tokens | SPL verification |
+| Native Bitcoin | BTC | Bitcoin UTXO verification |
+| ERC-721 | NFTs | Unsupported |
+| ERC-1155 | Multi-token contracts | No initial fungible payment adapter |
+| Unsupported proprietary standard | Custom token implementations | Requires additional implementation |
+
+The blockchain itself may support thousands of different smart contracts and token behaviors. Our application needs an implemented verification mechanism for each supported technical standard.
+
+## 5. Are there ERC-20 tokens that cannot be registered automatically?
+
+Yes. This is a separate question from whether they can be tested automatically.
+
+Our current [ARCHITECTURE4.md asset verification policy](ARCHITECTURE4.md#discovery-and-approval) distinguishes between automatic verification and automatic approval.
+
+| Condition | Current outcome |
+|---|---|
+| Recognized, previously reviewed implementation passing all checks | Eligible for automatic admission |
+| Established currency | Explicit approval required |
+| Unknown proxy implementation | Manual review |
+| Unfamiliar contract implementation | Manual review |
+| Unverified contract behavior | Manual review |
+| Transfer taxes that prevent exact settlement | Rejected |
+| Rebasing behavior | Rejected |
+| Insufficient liquidity | Ineligible |
+| Unprofitable denominations | Ineligible for those amounts |
+| Missing CoinGecko listing | Ineligible at launch |
+
+This means that even a conventional ERC-20 token that passes every simulation may require manual approval under our current policy.
+
+**The restriction is based on whether we recognize and trust its implementation.** Being wrapped or bridged does not independently disqualify a currency.
+
+## 6. Do we actually need to distinguish between these currency categories?
+
+I would simplify my previous recommendation.
+
+For payment processing and automated registration, I would primarily distinguish between these technical standards.
+
+```text
+Native
+ERC-20
+SPL
+```
+
+The network family determines which native verification implementation to use.
+
+Everything else can be metadata or verification evidence.
+
+| Property | Purpose |
+|---|---|
+| Network | Determines blockchain |
+| Asset standard | Determines verification and transfer implementation |
+| Contract address or mint | Establishes precise asset identity |
+| CoinGecko ID | Establishes market identity |
+| Issuer | Optional provenance information |
+| Bridge | Optional provenance and risk information |
+| Underlying asset | Optional economic relationship |
+
+We would not need separate transfer implementations for stablecoins, governance tokens, utility tokens, wrapped tokens or bridged tokens that implement the same standard.
+
+## 7. My recommendation
+
+I would adopt a universal currency admission principle:
+
+> Any fungible currency on a supported network may enter automated verification. Admission depends on its technical compatibility, verified identity, implementation review status, market liquidity, settlement reliability and economic viability.
+
+This would allow us to support AVAX on Ethereum, POL on Ethereum, wrapped BTC on Base, or any other compatible representation without introducing currency-specific application logic.
+
+Each representation would remain an independent asset with its own verification results, pricing, denominations and settlement requirements.
+
+**I would not introduce a special registration process for wrapped or bridged currencies.** Our existing architecture already provides most of what we need.
