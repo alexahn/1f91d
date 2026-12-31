@@ -42,6 +42,10 @@ BEGIN
     PERFORM pg_temp.expect_full(a);
     INSERT INTO rounds (asset_id, state) VALUES (b, 'provisioning');
     UPDATE rounds SET state = 'refunded', finished_at = now() WHERE asset_id = a;
+    INSERT INTO rounds (asset_id, state) VALUES (a, 'settling');
+    UPDATE rounds SET state = 'settled_with_skips', finished_at = now()
+    WHERE asset_id = a AND finished_at IS NULL;
+    ASSERT currency_ramp_limit(a) = 1;
     INSERT INTO rounds (asset_id, state) VALUES (a, 'provisioning');
     UPDATE rounds SET state = 'cancelled', finished_at = now() WHERE asset_id = a AND finished_at IS NULL;
     ASSERT currency_ramp_limit(a) = 1;
