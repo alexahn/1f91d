@@ -1,0 +1,558 @@
+<div id="judge-cache-four">
+  <style>
+    #judge-cache-four {
+      container-type:inline-size;
+      color:var(--foreground);
+      --jc-secondary:color-mix(in srgb,var(--foreground) 80%,var(--background));
+      --jc-divider:color-mix(in srgb,var(--foreground) 17%,var(--background));
+    }
+    #judge-cache-four .jc-main {
+      max-inline-size:64rem;
+      margin-inline:auto;
+      display:grid;
+      grid-template-columns:minmax(0,1fr);
+      gap:1.15em;
+      font-size:max(16px,var(--font-size-base,16px));
+      line-height:1.45;
+    }
+    #judge-cache-four .jc-intro {padding-inline-end:86px;display:grid;gap:4px}
+    #judge-cache-four .jc-secondary {color:var(--jc-secondary)}
+    #judge-cache-four .jc-flex {display:flex;gap:6px 16px;flex-wrap:wrap;justify-content:space-between;align-items:baseline}
+    #judge-cache-four .jc-set {display:grid;gap:12px;min-width:0}
+    #judge-cache-four .jc-settings {border-block:1px solid var(--jc-divider)}
+    #judge-cache-four .jc-settings summary {padding-block:11px;line-height:1.55;font-weight:500}
+    #judge-cache-four .jc-mode {margin-inline-start:10px;color:var(--jc-secondary);font-weight:400}
+    #judge-cache-four .jc-options {display:grid;gap:14px;padding-block:4px 16px}
+    #judge-cache-four .jc-timing:not([hidden]) {display:grid;gap:6px;border-top:1px solid var(--jc-divider);padding-top:12px}
+    #judge-cache-four .jc-results:not([hidden]) {display:grid;grid-template-columns:minmax(0,1fr);gap:1.25em}
+    #judge-cache-four .jc-flow {display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+    #judge-cache-four .jc-flow-head {display:grid;gap:3px}
+    #judge-cache-four .jc-waterfall {min-width:0;display:grid;gap:5px}
+    #judge-cache-four .jc-step {
+      display:grid;
+      grid-template-columns:minmax(0,1.26fr) repeat(var(--jc-pages,4),minmax(0,1fr));
+      align-items:stretch;
+      gap:5px;
+    }
+    #judge-cache-four .jc-step>* {min-width:0;text-align:center;align-content:center}
+    #judge-cache-four .jc-step>:first-child {text-align:start;overflow-wrap:anywhere}
+    #judge-cache-four .jc-stage {display:grid;gap:3px;justify-items:center;padding-block:3px}
+    #judge-cache-four .jc-stage[data-active] {font-weight:500}
+    #judge-cache-four .jc-origin {font-weight:500}
+    #judge-cache-four .jc-info {display:block;color:var(--jc-secondary);font-size:.9em;font-weight:400}
+    #judge-cache-four .jc-event {border-radius:7px;padding:8px 2px;color:var(--foreground);background:color-mix(in srgb,var(--jc-tint) 17%,var(--background))}
+    #judge-cache-four .jc-gen {--jc-tint:var(--viz-series-3)}
+    #judge-cache-four .jc-read {--jc-tint:var(--viz-series-1)}
+    #judge-cache-four .jc-write,#judge-cache-four .jc-rewrite {--jc-tint:var(--viz-series-2)}
+    #judge-cache-four .jc-regular {--jc-tint:var(--muted-foreground)}
+    #judge-cache-four .jc-blank {color:var(--jc-secondary)}
+    #judge-cache-four .jc-event-name {font-weight:500}
+    #judge-cache-four .jc-event-cost {display:block;font-size:.9em}
+    #judge-cache-four .jc-number {padding-block:2px}
+    #judge-cache-four .jc-division {margin-top:6px;border-top:1px solid var(--jc-divider);padding-top:9px}
+    #judge-cache-four .jc-emphasis {font-weight:500}
+    #judge-cache-four .jc-narrow {display:none}
+    #judge-cache-four .jc-pricing {border-top:1px solid var(--jc-divider);padding-top:8px}
+    #judge-cache-four .jc-pricing summary {font-weight:500;padding-block:9px}
+    #judge-cache-four .jc-input-view {min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+    #judge-cache-four .jc-prices-wide,#judge-cache-four .jc-prices-small {display:none}
+    #judge-cache-four .jc-unit {display:block;color:var(--jc-secondary);font-size:0.94em;white-space:nowrap}
+    #judge-cache-four .jc-priced {display:grid;gap:3px}
+    #judge-cache-four .jc-phone-page {display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap;padding-top:8px;font-weight:500}
+    #judge-cache-four .jc-matrix {display:grid;grid-template-columns:minmax(0,.92fr) repeat(3,minmax(0,1fr));gap:8px;align-items:end;text-align:end;padding-block:6px}
+    #judge-cache-four .jc-matrix>:first-child {text-align:start}
+    #judge-cache-four .jc-matrix>* {min-width:0;overflow-wrap:anywhere}
+    #judge-cache-four .jc-matrix:last-child {border-top:1px solid var(--jc-divider);font-weight:500}
+    #judge-cache-four .jc-stop:not([hidden]) {padding:10px;border-top:1px solid var(--jc-divider);font-weight:500}
+    #judge-cache-four .jc-totals {border-top:1px solid var(--jc-divider);padding:12px 10px 0;display:grid;gap:5px}
+    #judge-cache-four .jc-subtotal {font-size:1.07em;font-weight:500}
+    #judge-cache-four .jc-inspect {border-top:1px solid var(--jc-divider);padding-top:16px;display:grid;gap:14px}
+    #judge-cache-four .jc-breakdown {display:grid;grid-template-columns:minmax(0,0.9fr) minmax(0,1.45fr);gap:1.6em}
+    #judge-cache-four .jc-block {min-width:0;display:grid;align-content:start;gap:6px}
+    #judge-cache-four .jc-kv {display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding-block:5px}
+    #judge-cache-four .jc-sum {font-weight:500;padding-top:9px;border-top:1px solid var(--jc-divider)}
+    #judge-cache-four .jc-charge {display:grid;grid-template-columns:minmax(0,1fr) 4.4em 4.6em 6em;gap:8px;align-items:baseline;padding-block:5px;text-align:end}
+    #judge-cache-four .jc-charge>:first-child {text-align:start}
+    #judge-cache-four .jc-charge>* {min-width:0;overflow-wrap:anywhere}
+    #judge-cache-four .jc-rate {color:var(--jc-secondary)}
+    #judge-cache-four .jc-facts {border-top:1px solid var(--jc-divider);padding-top:12px;display:grid;gap:4px}
+    @container (min-width:926px) {
+      #judge-cache-four .jc-prices-wide {display:block}
+      #judge-cache-four .jc-prices-mid {display:none}
+    }
+    @container (max-width:800px) {
+      #judge-cache-four .jc-mode {display:block;margin-inline-start:18px}
+    }
+    @container (max-width:709px) {
+      #judge-cache-four .jc-breakdown {grid-template-columns:minmax(0,1fr);gap:1.2em}
+    }
+    @container (max-width:695px) {
+      #judge-cache-four .jc-prices-mid {display:none}
+      #judge-cache-four .jc-prices-small {display:grid;gap:14px}
+      #judge-cache-four .jc-step {gap:4px}
+      #judge-cache-four .jc-waterfall {font-size:15px}
+      #judge-cache-four .jc-event-cost {display:none}
+      #judge-cache-four .jc-event {padding-block:13px}
+      #judge-cache-four .jc-intro {padding-inline-end:50px}
+      #judge-cache-four .jc-totals {padding-inline:8px}
+    }
+    @container (max-width:525px) {
+      #judge-cache-four .jc-narrow {display:inline}
+      #judge-cache-four .jc-full {display:none}
+      #judge-cache-four .jc-step {grid-template-columns:minmax(0,1.46fr) repeat(var(--jc-pages,4),minmax(0,1fr));gap:3px}
+      #judge-cache-four .jc-waterfall {font-size:clamp(12px,3.45cqi,15px)}
+      #judge-cache-four .jc-event {border-radius:5px;padding-inline:0}
+      #judge-cache-four .jc-totals {padding-inline:0}
+      #judge-cache-four .jc-info {font-size:1em}
+    }
+    @container (max-width:435px) {
+      #judge-cache-four .jc-charge {grid-template-columns:minmax(0,1fr) 4.4em 6em}
+      #judge-cache-four .jc-rate {display:none}
+      #judge-cache-four .jc-rate-inline {display:block;color:var(--jc-secondary);font-size:0.9375em}
+    }
+    @container (min-width:435.01px) {
+      #judge-cache-four .jc-rate-inline {display:none}
+    }
+  </style>
+  <div class="jc-main">
+    <header class="jc-intro">
+      <h1>Prompt caching across four pages</h1>
+      <div class="jc-secondary">GPT-6.3 Astra · Standard pricing · 20,000 prompt tokens · Full history · No tools</div>
+    </header>
+    <div class="jc-set">
+      <div class="viz-controls">
+        <label class="form-label" for="jc-budget">Judgment budget <output class="tabular-nums" id="jc-dollars" for="jc-budget">$40</output>
+          <input type="range" class="form-range" id="jc-budget" min="5" max="40" value="40" step="1">
+        </label>
+        <label class="form-label" for="jc-strategy">Cache assumption
+          <select class="form-select" id="jc-strategy">
+            <option value="hits">Assume full reuse · 30 min</option>
+            <option value="timed30">30 min · Use elapsed time</option>
+            <option value="timed12">12 hours · Use elapsed time</option>
+            <option value="off">Caching off</option>
+            <optgroup label="30-minute writes · Ignore timing">
+              <option value="miss2">Miss only on page 2</option>
+              <option value="miss3">Miss only on page 3</option>
+              <option value="miss4">Miss only on page 4</option>
+            </optgroup>
+          </select>
+        </label>
+      </div>
+      <details class="jc-settings" id="jc-options">
+        <summary class="cursor-interaction">Timing and output limits<span class="jc-mode" id="jc-mode"></span></summary>
+        <div class="jc-options">
+          <div class="viz-controls">
+            <label class="form-label" for="jc-speed">Effective output (tokens/s)
+              <input class="form-control" id="jc-speed" type="number" min="1" max="10000" step="0.1" value="45" required>
+            </label>
+            <label class="form-label" for="jc-delay">Delay between pages (seconds)
+              <input class="form-control" id="jc-delay" type="number" min="0" max="86400" step="1" value="0" required>
+            </label>
+          </div>
+          <div class="viz-controls">
+            <label class="form-label" for="jc-cap">Output token limit per page
+              <input class="form-control" id="jc-cap" type="number" min="1" max="128000" step="1" value="128000" required>
+            </label>
+            <label class="form-check"><input class="form-check-input" type="checkbox" id="jc-skip">
+              <span class="form-check-label">Skip the page 4 write</span>
+            </label>
+          </div>
+          <div class="jc-timing tabular-nums" id="jc-timing">
+            <div class="jc-flex"><strong id="jc-interval"></strong><span id="jc-margin"></span></div>
+            <div class="jc-flex"><span id="jc-fit"></span><span id="jc-minspeed"></span></div>
+            <div class="jc-secondary">Start to start · Assumed miss at or beyond the cache lifetime</div>
+          </div>
+        </div>
+      </details>
+    </div>
+    <div id="jc-error" class="text-destructive" role="alert" hidden></div>
+    <div id="jc-results" class="jc-results tabular-nums">
+      <section class="jc-flow" aria-labelledby="jc-overview">
+        <div class="jc-flow-head">
+          <h2 id="jc-overview">Where each block of tokens goes</h2>
+          <div class="jc-secondary" id="jc-scenario" aria-live="polite"></div>
+        </div>
+        <div id="jc-ledger" class="jc-waterfall" role="table" aria-labelledby="jc-overview" aria-describedby="jc-scenario"></div>
+        <div class="jc-stop" id="jc-stop" hidden></div>
+        <div class="jc-totals" aria-live="polite" aria-atomic="true">
+          <div class="jc-flex jc-subtotal"><span id="jc-total"></span><span id="jc-spend"></span></div>
+          <div class="jc-flex jc-secondary"><span id="jc-components"></span><span id="jc-elapsed"></span></div>
+        </div>
+      </section>
+      <details class="jc-pricing">
+        <summary class="cursor-interaction" id="jc-input-heading">Compare input tokens, prices and costs by page</summary>
+        <div class="jc-input-view">
+          <div id="jc-legend" class="jc-secondary">Prices per million tokens · Cache write prices include input processing</div>
+          <div class="jc-prices-wide" id="jc-wide"></div>
+          <div class="jc-prices-mid" id="jc-mid"></div>
+          <div class="jc-prices-small" id="jc-small"></div>
+        </div>
+      </details>
+      <section class="jc-inspect" id="jc-detail" aria-labelledby="jc-heading" aria-live="polite">
+        <div class="jc-flex"><h2 id="jc-heading"></h2><span id="jc-distance"></span></div>
+        <div class="jc-breakdown">
+          <div class="jc-block">
+            <h3>Input sources</h3>
+            <div id="jc-sources"></div>
+          </div>
+          <div class="jc-block">
+            <h3>Price per million tokens and cost</h3>
+            <div id="jc-charges"></div>
+          </div>
+        </div>
+        <div class="jc-facts">
+          <div class="jc-flex"><strong id="jc-reuse"></strong><span id="jc-clock"></span></div>
+          <div class="jc-flex jc-secondary"><span id="jc-start"></span><span id="jc-limit"></span></div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+<script>
+(() => {
+  const root = document.getElementById('judge-cache-four');
+  const get = id => root.querySelector('#jc-' + id);
+  const slider = get('budget'), strategy = get('strategy');
+  const speed = get('speed'), delay = get('delay'), cap = get('cap'), skip = get('skip');
+  const initialInput = 20000, threshold = 272000, maxOutput = 128000;
+  let selected = 2, lastRender;
+  const num = n => n.toLocaleString('en-US');
+  // One unit is $0.0000001 so even single-token cache reads are exact.
+  const usd = 10000000;
+  const money = n => '$' + (n / usd).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:7});
+  const options = ['timed30','timed12','hits','miss2','miss3','miss4','off'];
+  const cents = n => n > 0 && n < usd / 100 ? '<$0.01' : '$' + (n / usd).toFixed(2);
+  // Rates are in tenths of a dollar per million tokens, equal to ledger units per token.
+  const rates = {
+    short: {read:4, ordinary:80, write30:100, write12:200, output:400},
+    long:  {read:8, ordinary:160, write30:200, write12:400, output:600}
+  };
+  function duration(seconds) {
+    if (seconds > 0 && seconds < 1) return 'under 1s';
+    const s = Math.round(seconds), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+    return [h && h + 'h', m && m + 'm', (s % 60 || !s) && (s % 60) + 's'].filter(Boolean).join(' ');
+  }
+  function estimate({budgetUsd, cacheScenario, tokensPerSecond, delaySeconds, pageCap, skipLastWrite}) {
+    const timed = cacheScenario === 'timed30' || cacheScenario === 'timed12';
+    const extended = cacheScenario === 'timed12', ttl = extended ? 43200 : 1800;
+    const caching = cacheScenario !== 'off';
+    // Compare tenths of tokens to avoid rounding a start exactly at the cutoff into a hit.
+    const rate10 = Math.round(tokensPerSecond * 10);
+    const room10 = (ttl - delaySeconds) * rate10;
+    const fit = Math.max(0, Math.min(maxOutput, Math.floor((room10 - 1) / 10)));
+    const interval = pageCap / tokensPerSecond + delaySeconds;
+    let left = budgetUsd * usd;
+    let totalOutput = 0, inCost = 0, outCost = 0, elapsed = 0, blocked = null;
+    const pages = [];
+    for (let i=1; i<=4; i++) {
+      // Only earlier outputs count toward this page's input pricing tier.
+      const input = initialInput + totalOutput;
+      const long = input > threshold;
+      const rate = long ? rates.long : rates.short;
+      const prior = pages[i - 2];
+      const miss = i > 1 && (timed ? prior.output * 10 >= room10 : cacheScenario === 'miss' + i);
+      const read = miss || !prior?.write ? 0 : prior.input;
+      const write = caching && !(skipLastWrite && i === 4);
+      // Each input token has exactly one billing category on this request.
+      const writeRate = extended ? rate.write12 : rate.write30;
+      const writeTokens = write ? input - read : 0;
+      const regularTokens = input - read - writeTokens;
+      const regularCost = regularTokens * rate.ordinary;
+      const writeCost = writeTokens * writeRate;
+      const readCost = read * rate.read;
+      const inputCost = regularCost + readCost + writeCost;
+      const output = Math.min(pageCap, Math.floor((left - inputCost) / rate.output));
+      if (output <= 0) {
+        blocked = {i, inputCost, miss};
+        break;
+      }
+      const outputCost = output * rate.output, cost = inputCost + outputCost;
+      left -= cost;
+      totalOutput += output;
+      inCost += inputCost;
+      outCost += outputCost;
+      const runtime = output / tokensPerSecond;
+      const start = elapsed + (i > 1 ? delaySeconds : 0);
+      elapsed = start + runtime;
+      pages.push({i,input,read,output,write,rate,readCost,outputCost,cost,left,long,miss,start,runtime,
+        regularTokens,regularCost,writeTokens,writeRate,writeCost,inputCost});
+      if (output < pageCap) break;
+    }
+    return {pages,left,totalOutput,inCost,outCost,timed,interval,ttl,fit,elapsed,blocked};
+  }
+  function kv(label, value, total = false) {
+    return '<div class="jc-kv' + (total ? ' jc-sum' : '') + '"><span>' + label +
+      '</span><span>' + value + '</span></div>';
+  }
+  const perMillion = rate => rate == null ? '—' : money(rate * 1000000);
+  const groupNames = ['Cache read','Cache write','Regular input'];
+  function inputGroups(page, caching) {
+    return [
+      {tokens:page.read,rate:caching ? page.rate.read : null,cost:page.readCost},
+      {tokens:page.writeTokens,rate:page.write ? page.writeRate : null,cost:page.writeCost},
+      {tokens:page.regularTokens,rate:page.rate.ordinary,cost:page.regularCost}
+    ];
+  }
+  function inputTable(rows,wide) {
+    const span = wide ? 3 : 2;
+    const head = groupNames.map(name => '<th scope="colgroup" class="text-center" colspan="' +
+      span + '">' + name + '</th>').join('');
+    const units = groupNames.map(() => '<th scope="col" class="text-end">Tokens</th>' +
+      (wide ? '<th scope="col" class="text-end">Price/1M</th>' : '') +
+      '<th scope="col" class="text-end">' + (wide ? 'Cost' : 'Cost<br>Price/1M') + '</th>').join('');
+    const cell = content => '<td class="text-end text-nowrap">' + content + '</td>';
+    const body = rows.map(row => {
+      const costs = row.groups.map(g => {
+        const rate = perMillion(g.rate);
+        const cost = money(g.cost);
+        const detail = wide ? cell(rate) + cell(cost) :
+          cell(cost + '<span class="jc-unit">' + (g.rate == null ? '—' : rate + '/1M') + '</span>');
+        return cell(num(g.tokens)) + detail;
+      }).join('');
+      return '<tr><th scope="row">' + row.name + '</th>' + costs +
+        cell('<strong>' + money(row.inputCost) + '</strong>') + '</tr>';
+    }).join('');
+    return '<div class="table-responsive"><table class="table table-sm" aria-labelledby="jc-input-heading" aria-describedby="jc-legend">' +
+      '<colgroup></colgroup>' + groupNames.map(() => '<colgroup span="' + span + '"></colgroup>').join('') + '<colgroup></colgroup>' +
+      '<thead><tr><th scope="col" rowspan="2">Page</th>' + head +
+      '<th scope="col" rowspan="2" class="text-end">Input<br>cost</th></tr><tr>' + units +
+      '</tr></thead><tbody>' + body + '</tbody></table></div>';
+  }
+  function inputBlocks(rows) {
+    return rows.map(row => {
+      const line = (label,values) => '<div class="jc-matrix"><span>' + label + '</span>' +
+        values.map(value => '<span>' + value + '</span>').join('') + '</div>';
+      return '<div class="jc-priced"><div class="jc-phone-page"><span>' + row.name +
+        '</span><span>' + money(row.inputCost) + ' input</span></div>' +
+        line('',groupNames) +
+        line('Tokens',row.groups.map(g=>num(g.tokens))) +
+        (row.total ? '' : line('Per 1M',row.groups.map(g=>perMillion(g.rate)))) +
+        line('Cost',row.groups.map(g=>money(g.cost))) + '</div>';
+    }).join('');
+  }
+  function showInputs(plan,config) {
+    const rows = plan.pages.map(page => ({
+      name:'Page ' + page.i, inputCost:page.inputCost, groups:inputGroups(page,config.cacheScenario !== 'off')
+    }));
+    const totals = groupNames.map((_,j) => ({
+      tokens:rows.reduce((sum,row) => sum + row.groups[j].tokens,0),
+      cost:rows.reduce((sum,row) => sum + row.groups[j].cost,0),
+      rate:null
+    }));
+    if (rows.length > 1) rows.push({name:'Total',total:true,inputCost:plan.inCost,groups:totals});
+    get('wide').innerHTML = inputTable(rows,true);
+    get('mid').innerHTML = inputTable(rows,false);
+    get('small').innerHTML = inputBlocks(rows);
+  }
+  function charge(label,tokens,rate,cost) {
+    const price = perMillion(rate);
+    return '<div class="jc-charge"><span>' + label + '<span class="jc-rate-inline">' +
+      (rate == null ? '—' : price + ' / 1M') + '</span></span><span>' + num(tokens) + '</span><span class="jc-rate">' +
+      price + '</span><span>' + money(cost) + '</span></div>';
+  }
+  function showPage(plan,config) {
+    const i = Math.min(selected,plan.pages.length);
+    const page = plan.pages[i-1];
+    for (const button of get('ledger').querySelectorAll('button')) {
+      const active = Number(button.value) === i;
+      button.setAttribute('aria-pressed',String(active));
+      button.classList.toggle('btn-primary',active);
+      button.closest('.jc-stage').toggleAttribute('data-active',active);
+    }
+    get('heading').textContent = 'Page ' + i + (page.long ? ' · Long-context pricing' : ' · Short-context pricing');
+    const distance = page.input - threshold;
+    get('distance').textContent = distance === 0 ? 'At the 272,000-token threshold' :
+      num(Math.abs(distance)) + ' tokens ' + (distance > 0 ? 'above' : 'below') + ' the 272,000-token threshold';
+    get('sources').innerHTML = sources(plan).slice(0,i).map(block =>
+      kv(block.name + '<span class="jc-info">' + actions[step(block,page)].label + '</span>',num(block.tokens))
+    ).join('') +
+      kv('Total input',num(page.input) + ' tokens',true);
+    const caching = config.cacheScenario !== 'off';
+    const groups = inputGroups(page,caching);
+    get('charges').innerHTML =
+      '<div class="jc-charge jc-secondary"><span>Item</span><span>Tokens</span><span class="jc-rate">Per 1M</span><span>Cost</span></div>' +
+      groups.map((g,j)=>charge(groupNames[j],g.tokens,g.rate,g.cost)).join('') +
+      kv('Total input cost',money(page.inputCost),true) +
+      charge('Output',page.output,page.rate.output,page.outputCost) +
+      kv('Page ' + i + ' cost',money(page.cost),true) +
+      kv('Budget remaining',money(page.left));
+    get('reuse').textContent = !caching ? 'Caching off' : i === 1 ? 'First request · No prior cache' :
+      page.miss ? 'Assumed cache miss' : 'Assumed cache hit';
+    get('clock').textContent = !caching ? '' : !plan.timed ? '30 min writes · Timing ignored' :
+      i === 1 ? 'Cache lifetime · ' + duration(plan.ttl) :
+      duration(plan.interval) + ' between starts · ' + duration(plan.ttl) + ' cache';
+    get('start').textContent = 'Starts at +' + duration(page.start) + ' · Runs for ' + duration(page.runtime);
+    get('limit').textContent = page.output < config.pageCap ? 'Output limited by remaining budget' :
+      'Full output allowance · ' + num(page.output) + ' tokens';
+  }
+  // Rows represent the prompt and individual outputs. A column is one request.
+  const actions = {
+    gen: {label:'Generate',short:'Gen.'},
+    read: {label:'Read',short:'Read'},
+    write: {label:'Write',short:'Write'},
+    rewrite: {label:'Write again',short:'Again'},
+    regular: {label:'Regular input',short:'Input'}
+  };
+  function sources(plan) {
+    const prompt = {name:'Original prompt',short:'Prompt',origin:0,tokens:initialInput,end:initialInput};
+    return [prompt,...plan.pages.map(p => ({
+      name:'Page ' + p.i + ' output',short:'P' + p.i + ' output',
+      origin:p.i,tokens:p.output,end:p.input + p.output
+    }))];
+  }
+  function step(block,page) {
+    if (block.origin > page.i) return null;
+    if (block.origin === page.i) return 'gen';
+    if (block.end <= page.read) return 'read';
+    if (!page.write) return 'regular';
+    return block.origin === page.i-1 ? 'write' : 'rewrite';
+  }
+  function stepCost(action,block,page) {
+    const rate = action === 'gen' ? page.rate.output : action === 'read' ? page.rate.read :
+      action === 'regular' ? page.rate.ordinary : page.writeRate;
+    return block.tokens * rate;
+  }
+  function responsive(full,short) {
+    return '<span class="jc-full">' + full + '</span><span class="jc-narrow">' + short + '</span>';
+  }
+  function actionCell(block,page) {
+    const key = step(block,page);
+    if (!key) return '<div role="cell" class="jc-blank" aria-label="Not generated yet">—</div>';
+    const a = actions[key];
+    const cost = money(stepCost(key,block,page));
+    return '<div role="cell" class="jc-event jc-' + key + '" aria-label="' + a.label +
+      ' ' + num(block.tokens) + ' tokens, ' + cost + '"><span class="jc-event-name">' +
+      responsive(a.label,a.short) + '</span><span class="jc-event-cost">' + cost + '</span></div>';
+  }
+  function waterfall(plan,config) {
+    const pages = plan.pages;
+    const row = (label,cells,style='') => '<div role="row" class="jc-step ' + style +
+      '"><div role="rowheader">' + label + '</div>' + pages.map(cells).join('') + '</div>';
+    const summary = (label,value,style='') => row(label,p =>
+      '<div role="cell">' + value(p) + '</div>','jc-number ' + style);
+    const amount = cost => responsive(money(cost),cents(cost));
+    const headers = row('Token source',p => {
+      const state = config.cacheScenario === 'off' ? 'Off' : p.i === 1 ? 'Start' : p.miss ? 'Miss' : 'Hit';
+      return '<div role="columnheader" class="jc-stage"><button class="btn" type="button" value="' +
+        p.i + '" aria-controls="jc-detail" aria-label="Page ' + p.i + ' details">' +
+        responsive('Page ' + p.i,'P' + p.i) + '</button><span class="jc-info">' + state + '</span></div>';
+    });
+    const history = sources(plan).map(block =>
+      row('<span class="jc-origin">' + responsive(block.name,block.short) + '</span><span class="jc-info">' +
+        num(block.tokens) + '</span>',p=>actionCell(block,p))
+    ).join('');
+    const ledger = get('ledger');
+    ledger.style.setProperty('--jc-pages',String(pages.length));
+    ledger.innerHTML = headers + history +
+      summary('Cache read',p=>num(p.read),'jc-division') +
+      summary('Cache write',p=>num(p.writeTokens)) +
+      summary(responsive('Regular input','Regular'),p=>num(p.regularTokens)) +
+      summary('Total input',p=>num(p.input),'jc-emphasis') +
+      summary('Output',p=>num(p.output),'jc-emphasis') +
+      summary('Pricing tier',p=>p.long ? responsive('Long context','Long') : responsive('Short context','Short'),'jc-division') +
+      summary('Input cost',p=>amount(p.inputCost)) +
+      summary('Output cost',p=>amount(p.outputCost)) +
+      summary('Page cost',p=>amount(p.cost),'jc-emphasis') +
+      summary(responsive('Budget left','Left'),p=>amount(p.left));
+    const gap = duration(plan.interval) + ' between full pages';
+    const assumed = config.cacheScenario === 'hits' ? 'Full reuse assumed' :
+      'Assumed miss on page ' + config.cacheScenario.slice(-1);
+    get('scenario').textContent = config.cacheScenario === 'off' ? 'Caching off · All input at regular prices' :
+      plan.timed ? gap + ' · ' + duration(plan.ttl) + ' cache · ' +
+        (plan.interval >= plan.ttl ? 'Misses assumed' : 'Hits assumed') :
+        assumed + ' · Timing ignored · ' + gap;
+  }
+  function settings() {
+    return {budgetUsd:slider.valueAsNumber,cacheScenario:strategy.value,tokensPerSecond:speed.valueAsNumber,
+      delaySeconds:delay.valueAsNumber,pageCap:cap.valueAsNumber,skipLastWrite:skip.checked};
+  }
+  function render() {
+    const config = settings();
+    lastRender = JSON.stringify(config);
+    get('dollars').textContent = '$' + config.budgetUsd;
+    skip.disabled = config.cacheScenario === 'off';
+    const invalid = [speed, delay, cap].find(field => !field.validity.valid);
+    get('error').hidden = !invalid;
+    get('results').hidden = !!invalid;
+    get('timing').hidden = !!invalid;
+    if (invalid) {
+      get('mode').textContent = 'Check entries';
+      get('error').textContent = invalid === speed ? 'Enter 1–10,000 tokens/s in steps of 0.1.' :
+        invalid === delay ? 'Enter a whole number of seconds from 0 to 86,400.' :
+        'Enter a whole number of tokens from 1 to 128,000.';
+      return;
+    }
+    const plan = estimate(config);
+    get('mode').textContent = num(config.tokensPerSecond) + ' tokens/s · ' + duration(config.delaySeconds) +
+      ' delay · ' + num(config.pageCap) + ' tokens per page' +
+      (config.skipLastWrite && !skip.disabled ? ' · Skip page 4 write' : '');
+    get('timing').hidden = !plan.timed;
+    const {interval,ttl,fit} = plan;
+    const windowName = ttl === 1800 ? '30 min' : '12 h';
+    const remaining = ttl - interval;
+    const room = ttl - config.delaySeconds;
+    const minSpeed = room > 0 ? (Math.floor(config.pageCap * 10 / room) + 1) / 10 : null;
+    get('interval').textContent = 'Full page + delay · ' + duration(interval);
+    get('margin').textContent = remaining === 0 ? 'At the ' + windowName + ' cutoff' :
+      duration(Math.abs(remaining)) + (remaining > 0 ? ' inside ' : ' beyond ') + windowName;
+    get('fit').textContent = num(fit) + ' tokens fit before cutoff';
+    get('minspeed').textContent = minSpeed === null ? 'Delay uses entire window' :
+      'Full page needs ≥ ' + num(minSpeed) + ' tokens/s';
+    showInputs(plan,config);
+    waterfall(plan,config);
+    get('stop').hidden = !plan.blocked;
+    if (plan.blocked) {
+      const next = plan.blocked;
+      get('stop').textContent = 'Page ' + next.i + ' exceeds budget · ' + money(next.inputCost) +
+        ' for input alone' + (next.miss ? ' · Assumed miss' : '');
+    }
+    get('total').textContent = plan.pages.length + ' of 4 pages · ' + num(plan.totalOutput) + ' output tokens';
+    get('spend').textContent = cents(plan.inCost + plan.outCost) + ' spent · ' + cents(plan.left) + ' left';
+    get('components').textContent = cents(plan.inCost) + ' input · ' + cents(plan.outCost) + ' output';
+    get('elapsed').textContent = duration(plan.elapsed) + ' elapsed';
+    showPage(plan,config);
+  }
+  get('ledger').addEventListener('click',event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    selected = Number(button.value);
+    const config = settings();
+    showPage(estimate(config),config);
+    save();
+  });
+  function restore(state) {
+    const d = state?.modelContent;
+    function loadNumber(field, value, fallback) {
+      const valid = Number.isFinite(value) && value >= Number(field.min) && value <= Number(field.max) &&
+        (field === speed ? Number.isInteger(value * 10) : Number.isInteger(value));
+      const next = valid ? value : fallback;
+      if (field.valueAsNumber !== next) field.value = String(next);
+    }
+    loadNumber(slider,d?.budgetUsd,40);
+    loadNumber(speed,d?.tokensPerSecond,45);
+    loadNumber(delay,d?.delaySeconds,0);
+    loadNumber(cap,d?.pageCap,128000);
+    strategy.value = options.includes(d?.cacheScenario) ? d.cacheScenario : 'hits';
+    skip.checked = d?.skipLastWrite === true || d?.cacheScenario === 'skip4';
+    const page = state?.privateContent?.page;
+    const next = Number.isInteger(page) && page >= 1 && page <= 4 ? page : 2;
+    const unchanged = next === selected && JSON.stringify(settings()) === lastRender;
+    selected = next;
+    if (!unchanged) render();
+  }
+  function save() {
+    if (!get('error').hidden) return;
+    window.openai?.setWidgetState?.({modelContent:settings(),privateContent:{page:selected}}).catch(() => {});
+  }
+  for (const field of [slider,speed,delay,cap]) {
+    field.addEventListener('input',render);
+    field.addEventListener('change',save);
+  }
+  for (const field of [strategy,skip]) field.addEventListener('change',() => {render();save()});
+  window.addEventListener('openai:set_globals',event => {
+    const globals = event.detail?.globals;
+    if (globals && 'widgetState' in globals) restore(globals.widgetState);
+  });
+  restore(window.openai?.widgetState);
+})();
+</script>
