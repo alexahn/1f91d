@@ -1348,3 +1348,252 @@ We should evaluate three strategies before initiating a judgment:
 We can simulate all three and select whichever provides the greatest cumulative reasoning allowance within the available budget.
 
 The objective would be to **maximize total affordable output tokens across the entire chain**, even when that means deliberately reducing individual page sizes.
+
+# Chaining OpenAI Responses API Requests with `previous_response_id`
+
+**You only send request 2's new input**, along with `previous_response_id`. OpenAI automatically reconstructs the previous conversation context.
+
+## Request 1
+
+```json
+{
+  "model": "gpt-6.3-astra",
+  "input": "Review this 10,000-token source code..."
+}
+```
+
+### Simplified response
+
+```json
+{
+  "id": "resp_abc123",
+  "output": ["...2,000 tokens of feedback..."]
+}
+```
+
+## Request 2
+
+```json
+{
+  "model": "gpt-6.3-astra",
+  "previous_response_id": "resp_abc123",
+  "input": "Now review this additional 9,000-token source code..."
+}
+```
+
+## What actually happens
+
+| Content | You send | Model receives |
+|---|---:|---:|
+| Request 1 input | — | 10,000 |
+| Request 1 output | — | 2,000 |
+| Request 2 input | 9,000 | 9,000 |
+| **Total tokens** | **9,000** | **21,000** |
+
+## What are you billed for?
+
+You're billed for all 21,000 input tokens, subject to caching discounts.
+
+The following breakdown assumes a successful cache hit and default caching.
+
+| Content | Tokens | Billing category |
+|---|---:|---|
+| Request 1 input | 10,000 | Cache read |
+| Request 1 output | 2,000 | Cache write |
+| Request 2 input | 9,000 | Cache write |
+
+This is a simplified example excluding reasoning tokens and message overhead.
+
+**`previous_response_id` saves you from transmitting and managing conversation history yourself. It doesn't eliminate the token costs of that history.**
+
+One important exception is that top-level `instructions` aren't carried forward automatically. You must resend them if you want them applied to subsequent requests.
+
+[OpenAI Conversation State documentation](https://developers.openai.com/api/docs/guides/conversation-state)
+
+# Context Limits and Optional Compaction for AI Funding Judgments in 1F91D
+
+**I would expect compaction to be extremely unlikely for a conventional judgment involving two proposals**, even if both proposals reach the maximum permitted length.
+
+I wouldn't assign a precise probability without running representative judgments. The calculations below show how much room the judge has to reach a decision.
+
+## 1. Maximum context consumption
+
+With [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) and a proposed limit of 64,000 tokens per proposal, the initial context looks like this.
+
+| Component | Tokens |
+|---|---:|
+| System prompt | 2,000 |
+| Judge instructions | 2,000 |
+| Proposal A | 64,000 |
+| Proposal B | 64,000 |
+| **Initial input** | **132,000** |
+| Context window | 1,050,000 |
+| **Remaining capacity** | **918,000** |
+
+That accommodates **seven complete 128,000-token output pages**, assuming all previous output is retained and ignoring additional tool results and continuation instructions.
+
+| Request | Input tokens | Output tokens | Cumulative context |
+|---|---:|---:|---:|
+| 1 | 132,000 | 128,000 | 260,000 |
+| 2 | 260,000 | 128,000 | 388,000 |
+| 3 | 388,000 | 128,000 | 516,000 |
+| 4 | 516,000 | 128,000 | 644,000 |
+| 5 | 644,000 | 128,000 | 772,000 |
+| 6 | 772,000 | 128,000 | 900,000 |
+| 7 | 900,000 | 128,000 | 1,028,000 |
+| 8 | 1,028,000 | — | Exceeds input limit |
+
+The eighth request would exceed Astra's 922,000-token maximum input limit.
+
+## 2. How much reasoning would a judgment realistically require?
+
+OpenAI's [reasoning documentation](https://developers.openai.com/api/docs/guides/reasoning) describes reasoning consumption ranging from hundreds to tens of thousands of tokens depending on complexity.
+
+The following figures are **illustrative planning estimates** for different types of judgments. We haven't measured them against representative proposal pairs yet.
+
+| Judgment complexity | Estimated output tokens, including reasoning |
+|---|---:|
+| Straightforward proposal comparison | 5,000–15,000 |
+| Detailed comparative evaluation | 15,000–40,000 |
+| Complex technical feasibility assessment | 40,000–100,000 |
+| Extensive independent research and verification | 100,000–250,000 |
+| Exceptionally complicated investigation | 250,000–500,000 |
+| Context exhaustion without tools | Approximately 900,000 |
+
+Even a particularly demanding 250,000-token judgment would consume approximately **36% of the available context window**, including both maximum-length proposals and excluding tool results.
+
+## 3. The financial constraint will probably come first
+
+Using our previous $32 judgment budget, maximum-length proposals, successful 30-minute caching and no tools, the judge could afford the following requests at [GPT-6.3 Astra Standard pricing](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
+
+| Request | Output tokens | Request cost | Remaining budget |
+|---|---:|---:|---:|
+| 1 | 128,000 | $6.44 | $25.56 |
+| 2 | 128,000 | $6.45 | $19.11 |
+| 3 | 128,000 | $10.45 | $8.66 |
+| 4 | 96,480 | $8.66 | $0.00 |
+| **Total** | **480,480** | **$32.00** | |
+
+At this point, the judge would have consumed 612,480 tokens, approximately **58% of the context window**.
+
+## 4. What could realistically cause compaction?
+
+I would be more concerned about tool usage than reasoning alone.
+
+- Downloading and examining entire source code repositories.
+- Reading dozens of research papers.
+- Performing extensive independent web research.
+- Executing simulations that produce large logs.
+- Repeatedly reconsidering a decision without meaningful progress.
+
+Tool results consume context independently of the model's output allowance.
+
+## 5. Recommended compaction policy for 1F91D
+
+**Design the judgment system to support compaction from the start, with a configuration toggle that defaults to off.** For example, the initial application configuration could use the following setting.
+
+```json
+{
+  "compaction_enabled": false
+}
+```
+
+With the toggle off, keep both original proposals in context throughout the judgment. With it on, enable [server-side compaction](https://developers.openai.com/api/docs/guides/compaction) at a configured token threshold. Test both settings before launch so that enabling compaction later requires only a configuration change.
+
+Enforce three independent limits in either mode.
+
+| Limit | Purpose |
+|---|---|
+| Financial budget | Prevent excessive expenditure |
+| Execution deadline | Prevent indefinitely delayed settlements |
+| Context budget | Ensure sufficient capacity to deliver a final judgment |
+
+Reserve enough context for a final decision and instruct the judge to conclude when approaching any of these limits.
+
+There is also a fairness consideration specific to 1F91D. Compaction could disproportionately discard evidence, qualifications or arguments from one proposal. Preserving both original proposals throughout the judgment makes the decision easier to evaluate and audit.
+
+I would enable compaction in production only if measurements demonstrate a genuine need for it and tests show that the judge retains the evidence needed to assess both proposals fairly.
+
+**My expectation is that most judgments will finish within a single 128,000-token output allowance, some will require a second or third request, and very few will approach context exhaustion.** That is a hypothesis worth validating with representative proposal pairs.
+
+# Financial Budgets and Model Context Limits for AI Judgments in 1F91D
+
+A **context budget** is the maximum amount of information the model can hold while processing a judgment, including both proposals, instructions, previous responses, reasoning and tool results.
+
+The financial budget and context budget constrain different things.
+
+| | Financial budget | Context budget |
+|---|---|---|
+| Measures | Dollars | Tokens |
+| Limits | How much you can spend | How much information the model can process at once |
+| Determined by | Your application | Model architecture |
+| Example | $32 | 1,050,000 tokens |
+| Exhausted when | You run out of money | You run out of context space |
+| Replenished through | Additional funding | Compaction or removing context |
+
+## 1. Can we exhaust the context before the financial budget?
+
+Yes, particularly with tool usage.
+
+Suppose a judge has a $100 execution budget.
+
+| Context component | Tokens |
+|---|---:|
+| System and judge instructions | 4,000 |
+| Proposal A | 64,000 |
+| Proposal B | 64,000 |
+| Research papers retrieved | 400,000 |
+| Source code retrieved | 300,000 |
+| Previous reasoning and outputs | 100,000 |
+| **Total** | **932,000** |
+
+The next request would exceed GPT-6.3 Astra's [922,000-token maximum input limit](https://developers.openai.com/api/docs/models/gpt-6.3-astra), potentially with substantial funding remaining.
+
+## 2. Why caching makes this distinction important
+
+Caching makes consuming large amounts of context relatively inexpensive.
+
+At Astra's long-context pricing, the cost of processing 900,000 input tokens depends on how the API bills them.
+
+| 900,000 input tokens | Cost |
+|---|---:|
+| Uncached input | $14.40 |
+| Cache write (30 minutes) | $18.00 |
+| Cache read | $0.72 |
+
+All three scenarios occupy exactly the same amount of context.
+
+## 3. Do we actually need a separate context budget in 1F91D?
+
+**I don't think we need a separate configurable context budget.** The context budget in the preceding section refers to the model's capacity.
+
+We already know the model's context limits. Our execution algorithm can enforce them automatically alongside the financial budget.
+
+```text
+remaining_context_tokens =
+    model.context_window - current_input_tokens
+
+max_output_tokens = min(
+    model.max_output_tokens,
+    remaining_context_tokens,
+    affordable_output_tokens
+)
+```
+
+Before each request, we would also verify that the input fits within the model's maximum input limit and account for any anticipated tool results.
+
+## 4. What I would recommend
+
+| Parameter | Source |
+|---|---|
+| `financial_budget` | Lobby configuration |
+| `execution_deadline` | Application configuration |
+| `context_window` | Model specification |
+| `max_input_tokens` | Model specification |
+| `max_output_tokens` | Model specification |
+| `compaction_enabled` | Application configuration |
+| `compaction_threshold` | Application configuration, if enabled |
+
+The judgment engine should dynamically monitor context consumption and reserve enough capacity to produce a final decision.
+
+**For 1F91D, I would treat context capacity as a technical constraint that the execution engine enforces automatically.** There is little reason to expose another budget parameter to lobby creators or contributors.
