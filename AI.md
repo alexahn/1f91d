@@ -1096,6 +1096,10 @@ This allows your system to benefit from cache discounts, unused reasoning allowa
 
 For each page, estimate **when the next request can start**. A slow response can use up the cache window before the application receives the final token. The [four-page calculator](./work/ai-judgment-cache-calculator.html) includes elapsed time, a per-page output cap, and the delay before submitting the next page.
 
+The calculator defaults to **12-hour cache writes on every page**, starting with page 1. At the estimated 45 tokens per second, generating 128,000 tokens takes about 47 minutes 24 seconds. To use the same lifetime with GPT-6.3 Astra, set [`prompt_cache_options.ttl`](https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime) to `"12h"` on the first Responses API request and each continuation.
+
+With a 20,000-token prompt, full history and no tools, four full pages cost **$39.1472** if all three continuations reuse the previous input. For a pessimistic budget, keep **12 hours** and select **Assume all misses**. Four full pages would cost **$56.16**. A $40 budget covers three pages and leaves $7.68, less than the $16.16 needed for page 4 input alone.
+
 ## Benchmark speeds
 
 The December 31, 2026 snapshot below uses the maximum-effort configurations reported by Artificial Analysis. The linked pages update over time. Opus 5.6, Sonnet 5.6, and Fable 5.2 use the benchmark's default fallback configuration.
@@ -1141,7 +1145,7 @@ All four projections use 20,000 starting tokens, retained history, and 128,000-t
 | 12 hours, write every page | 4 | 392,880 | $0.00 |
 | 12 hours, skip the final write | 4 | 444,080 | $0.00 |
 
-With 30-minute writes and three misses, page 4 would cost $8.08 for input alone. The $6.88 remaining cannot cover it. If page 4 is known to be the last request, skipping its write can lower the cost. Select **Assume full reuse** to reproduce the earlier calculation.
+With 30-minute writes and three misses, page 4 would cost $8.08 for input alone. The $6.88 remaining cannot cover it. If page 4 is known to be the last request, skipping its write can lower the cost. Select **30 minutes** and **Assume full reuse** to reproduce the earlier 502,880-token calculation.
 
 ## Recalculate after each response
 
@@ -1597,3 +1601,30 @@ Before each request, we would also verify that the input fits within the model's
 The judgment engine should dynamically monitor context consumption and reserve enough capacity to produce a final decision.
 
 **For 1F91D, I would treat context capacity as a technical constraint that the execution engine enforces automatically.** There is little reason to expose another budget parameter to lobby creators or contributors.
+
+# OpenAI and Anthropic API Keys for Development and Testing
+
+Both providers offer API keys for development, but **neither offers a dedicated free sandbox key** that lets you make unlimited test requests without incurring charges.
+
+| Feature | OpenAI | Anthropic |
+|---|---|---|
+| Development API keys | ✅ | ✅ |
+| Separate development and production environments | ✅ Projects | ✅ Workspaces |
+| Custom spending limits | ✅ | ✅ |
+| Free sandbox for testing | ❌ | ❌ |
+| Discounted development pricing | ❌ | ❌ |
+
+## Where to create keys
+
+- **OpenAI** — [API Keys Dashboard](https://platform.openai.com/api-keys) · [Documentation](https://developers.openai.com/api/docs/guides/api-keys)
+- **Anthropic** — [Claude Console](https://platform.claude.com/settings/keys) · [Documentation](https://platform.claude.com/docs/en/manage-claude/workspaces)
+
+## How I'd approach development
+
+To build an application without accumulating significant API costs, I'd use different testing strategies at each stage.
+
+- **Local development** — Use mock API responses for free.
+- **Integration testing** — Use inexpensive models with a dedicated development key and a small spending limit.
+- **Production** — Use separate keys with independent usage monitoring.
+
+Unlike Stripe's test-mode API keys, real model inference consumes computing resources and is billed even during development.

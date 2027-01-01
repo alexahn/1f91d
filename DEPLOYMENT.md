@@ -78,6 +78,8 @@ services:
 ```toml
 app = "1f91d"
 primary_region = "sjc"
+kill_signal = "SIGTERM"
+kill_timeout = 30
 
 [build.compose]
 
@@ -93,6 +95,8 @@ primary_region = "sjc"
 ```
 
 Only our Go application would receive public traffic. BitGo Express would remain accessible locally.
+
+Forward `SIGTERM` and `SIGINT` to the Go binary. The [shutdown sequence](SHUTDOWN.md) gives HTTP and workers a shared 25-second drain by default. The example gives Fly 30 seconds. Its [termination allowance](https://docs.fly.io/reference/configuration#kill_timeout-option) is best effort. Test early termination and a lost response from Express using the [crash recovery checklist](CRASH_RECOVERY.md).
 
 We could deploy a single Machine using the following command.
 

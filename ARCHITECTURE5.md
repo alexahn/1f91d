@@ -15,6 +15,7 @@ Two contributors each propose a project, endorse the other project and agree to 
 | Implementing… | Start here | Related reference |
 | --- | --- | --- |
 | A first end-to-end round | [1. System design](#1-system-design) | [Delivery sequence](#delivery-sequence) · [Base walkthrough](#from-lobby-creation-to-collection) |
+| Shutdown or crash recovery | [API and worker lifecycle](SHUTDOWN.md) | [Lost Circle response](CRASH_RECOVERY.md#circle-transfer-with-a-lost-response) · [API and database boundaries](CRASH_RECOVERY.md) · [Restart procedure](CRASH_RECOVERY.md#restart-procedure) |
 | Deployment or a new chain | [2. Environments and networks](#2-environments-and-networks) | [Launch matrix](#network-coverage) · [BitGo](#bitcoin-through-bitgo) · [Signing-only networks](#signing-only-networks) · [Extensions](#adding-networks-and-currencies) · [Network rules](#network-specific-rules) · [Registry](#network-and-provider-registry) · [Fly deployment](#fly-deployment) · [Identifiers and seeds](#identifiers-and-seeds) |
 | Proposals, judges and offers | [3. Agreements and identities](#3-agreements-and-identities) | [Targets](#proposal-progress) · [Subscriptions](#judges-and-subscriptions) · [Seat wallets](#one-independent-wallet-per-contributor-per-round) · [Keys and model revisions](#internal-judge-identities-and-models) |
 | Matchmaking and deadlines | [4. Lifecycle](#4-lifecycle) | [Transition effects](#what-each-transition-commits) · [State and deadline table](#round-transitions-and-deadlines) · [Finalizing](#finalizing-a-round) · [Settling with skips](#settling-with-skips) · [Currency ramping](#currency-ramping) · [Departures](#departures-and-timeouts) · [Availability](#when-eligibility-changes) |
@@ -172,6 +173,8 @@ Corresponding Fly settings for a single test Machine (`fly deploy --ha=false`). 
 
 ```toml
 primary_region = "sjc"
+kill_signal = "SIGTERM"
+kill_timeout = 30
 [build.compose]
 [http_service]
 internal_port = 8080
@@ -184,6 +187,8 @@ memory = "1gb"
 ```
 
 Keep round, discovery, payment, reconciliation and monitoring workers running independently of HTTP demand. Test cold starts, Express restarts, lease takeover and recovery with PostgreSQL intact. A single Machine has downtime on failure. Check dependency readiness before claiming affected jobs and keep scanning when signing is unavailable.
+
+Forward `SIGTERM` and `SIGINT` to the Go process. Give its [shared HTTP and worker drain](SHUTDOWN.md) less time than the platform allows. The example reserves 30 seconds for a 25-second drain. Prepare for earlier termination at every [external operation boundary](CRASH_RECOVERY.md).
 
 **Production isolation.** Assume every container on a Machine and every Machine in an app can see that app's Fly Secrets. Before real Bitcoin deposits, place the typed Bitcoin signer and loopback Express in their own private Fly app with independently managed credentials. Allow only authenticated private calls, restrict egress and allocate static outbound IPs per region for BitGo token allowlisting. Test failover against the allowlist. Separate the judge signer, inference workers, API, wallet signers and treasury by secret scope. The judge signer alone receives its seed encryption keys. Never share a signing secret through the public app or bake it into an image. Keep databases, backups, apps and provider accounts separate by environment.
 
@@ -1755,6 +1760,8 @@ Pin the first eligible mapping with its execution mode and network adapter profi
 **Switching providers.** Suppose Ethereum USDC rounds 501–503 use Circle. Enable and test a second mapping, then change priority or disable the old route for admissions. Round 504 can use Fireblocks. Rounds 501–503 continue to load their original mapping by ID, including both external wallet references, even for refunds, reconciliation and post-retirement monitoring. Bypass the eligibility view for those lookups. Keep the account, credentials and adapter available. If the old provider is unreachable, pause affected work and reconcile. A new provider may lack signing access to an existing wallet. Never switch a pinned wallet or resend an uncertain payment via a fallback.
 
 ### Durable provider operations
+
+For each managed Circle transfer, send the submission UUIDv4 as the initial JSON `idempotencyKey` and as `refId`. Commit it with immutable request evidence before calling the provider. If the reply is lost, follow the [Circle lookup and replay procedure](CRASH_RECOVERY.md#circle-transfer-with-a-lost-response). Keep the same key for transport retries. The [managed attempt history](CRASH_RECOVERY.md#storage-gaps) must be supplied before enabling dispatch.
 
 Each platform wallet has one durable request in `wallet_provisioning`. External wallets skip this queue. Each reserved address has a stable operation ID. Serialize address allocation through the wallet job. Each consolidation, award, fee or refund obligation has a durable submission ID, which may cover multiple outputs. For two batched refunds keep both IDs and dispatch once under the shared Bitcoin spend ID. Select due work in parent lock order using `FOR UPDATE SKIP LOCKED`. Check the committed phase and execution authority, increment the work item's generation, set an in-flight lease and commit before any external call. Recheck the generation and operation ID under the same parent and wallet locks when applying the response.
 
@@ -6858,6 +6865,8 @@ Use the same sampled action time for the final endorsement and `closed_at`, or t
 ## 14. Validation and rollout
 
 ### Release gates
+
+Exercise [signal handling and drain deadlines](SHUTDOWN.md#deployment-and-verification) and [crash injection at each database and provider boundary](CRASH_RECOVERY.md#crash-injection-tests) before enabling an integration.
 
 Run the same Go logic and PostgreSQL migrations in every stage. The initial deployment requires the managed routes in the [launch matrix](#network-coverage). Tests for future integrations can use isolated fixtures. Live signing-only tests are [expansion gates](#enabling-a-signing-only-network). No phase can infer a production capability solely from an earlier test. Keep features disabled until their evidence is recorded.
 

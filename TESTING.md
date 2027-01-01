@@ -557,6 +557,8 @@ The application remains responsible for executing all business operations.
 
 ### 3. Make the application programmatically startable
 
+The [Go lifecycle example](work/shutdown/internal/app/app.go) uses `Application.Run(ctx, listener)`. Cancel the supplied context and wait for `Run` to return. The constructor and explicit `Shutdown` method below are design sketches. See the [application tests](work/shutdown/internal/app/app_test.go), [worker tests](work/shutdown/internal/worker/worker_test.go) and [OS signal tests](work/shutdown/cmd/1f91d/main_test.go) for executable examples and the [shutdown guide](SHUTDOWN.md#deployment-and-verification) for the test command.
+
 This is an important architectural decision I would make early.
 
 Our `main.go` should be extremely small. The application itself should be
@@ -889,6 +891,8 @@ This would allow us to test the following behaviors.
 - Recovery after an application instance disappears.
 
 ### 9. Testing application restarts and crash recovery
+
+Use the [crash injection matrix](CRASH_RECOVERY.md#crash-injection-tests) for each adapter. Keep the database and provider fixture alive when killing the child. A [graceful drain](SHUTDOWN.md) can commit the very result that a crash test needs to lose.
 
 We should also be able to stop and restart an application while retaining
 the database and simulated external provider state.

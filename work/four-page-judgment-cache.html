@@ -122,19 +122,27 @@
     <div class="jc-set">
       <div class="viz-controls">
         <label class="form-label" for="jc-budget">Judgment budget <output class="tabular-nums" id="jc-dollars" for="jc-budget">$40</output>
-          <input type="range" class="form-range" id="jc-budget" min="5" max="40" value="40" step="1">
+          <input type="range" class="form-range" id="jc-budget" min="5" max="60" value="40" step="1">
         </label>
-        <label class="form-label" for="jc-strategy">Cache assumption
+      </div>
+      <div class="viz-controls">
+        <label class="form-label" for="jc-lifetime">Cache lifetime
+          <select class="form-select" id="jc-lifetime">
+            <option value="12h">12 hours</option>
+            <option value="30m">30 minutes</option>
+          </select>
+        </label>
+        <label class="form-label" for="jc-strategy">Cache behavior
           <select class="form-select" id="jc-strategy">
-            <option value="hits">Assume full reuse · 30 min</option>
-            <option value="timed30">30 min · Use elapsed time</option>
-            <option value="timed12">12 hours · Use elapsed time</option>
-            <option value="off">Caching off</option>
-            <optgroup label="30-minute writes · Ignore timing">
+            <option value="timed">Use elapsed time</option>
+            <optgroup label="Ignore timing">
+              <option value="hits">Assume full reuse</option>
+              <option value="misses">Assume all misses</option>
               <option value="miss2">Miss only on page 2</option>
               <option value="miss3">Miss only on page 3</option>
               <option value="miss4">Miss only on page 4</option>
             </optgroup>
+            <option value="off">Caching off</option>
           </select>
         </label>
       </div>
@@ -212,7 +220,7 @@
 (() => {
   const root = document.getElementById('judge-cache-four');
   const get = id => root.querySelector('#jc-' + id);
-  const slider = get('budget'), strategy = get('strategy');
+  const slider = get('budget'), lifetime = get('lifetime'), strategy = get('strategy');
   const speed = get('speed'), delay = get('delay'), cap = get('cap'), skip = get('skip');
   const initialInput = 20000, threshold = 272000, maxOutput = 128000;
   let selected = 2, lastRender;
@@ -220,7 +228,7 @@
   // One unit is $0.0000001 so even single-token cache reads are exact.
   const usd = 10000000;
   const money = n => '$' + (n / usd).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:7});
-  const options = ['timed30','timed12','hits','miss2','miss3','miss4','off'];
+  const options = ['timed','hits','misses','miss2','miss3','miss4','off'];
   const cents = n => n > 0 && n < usd / 100 ? '<$0.01' : '$' + (n / usd).toFixed(2);
   // Rates are in tenths of a dollar per million tokens, equal to ledger units per token.
   const rates = {
@@ -232,9 +240,9 @@
     const s = Math.round(seconds), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
     return [h && h + 'h', m && m + 'm', (s % 60 || !s) && (s % 60) + 's'].filter(Boolean).join(' ');
   }
-  function estimate({budgetUsd, cacheScenario, tokensPerSecond, delaySeconds, pageCap, skipLastWrite}) {
-    const timed = cacheScenario === 'timed30' || cacheScenario === 'timed12';
-    const extended = cacheScenario === 'timed12', ttl = extended ? 43200 : 1800;
+  function estimate({budgetUsd, cacheLifetime, cacheScenario, tokensPerSecond, delaySeconds, pageCap, skipLastWrite}) {
+    const timed = cacheScenario === 'timed';
+    const extended = cacheLifetime === '12h', ttl = extended ? 43200 : 1800;
     const caching = cacheScenario !== 'off';
     // Compare tenths of tokens to avoid rounding a start exactly at the cutoff into a hit.
     const rate10 = Math.round(tokensPerSecond * 10);
@@ -250,7 +258,8 @@
       const long = input > threshold;
       const rate = long ? rates.long : rates.short;
       const prior = pages[i - 2];
-      const miss = i > 1 && (timed ? prior.output * 10 >= room10 : cacheScenario === 'miss' + i);
+      const miss = i > 1 && (timed ? prior.output * 10 >= room10 :
+        cacheScenario === 'misses' || cacheScenario === 'miss' + i);
       const read = miss || !prior?.write ? 0 : prior.input;
       const write = caching && !(skipLastWrite && i === 4);
       // Each input token has exactly one billing category on this request.
@@ -378,7 +387,7 @@
       kv('Budget remaining',money(page.left));
     get('reuse').textContent = !caching ? 'Caching off' : i === 1 ? 'First request · No prior cache' :
       page.miss ? 'Assumed cache miss' : 'Assumed cache hit';
-    get('clock').textContent = !caching ? '' : !plan.timed ? '30 min writes · Timing ignored' :
+    get('clock').textContent = !caching ? '' : !plan.timed ? duration(plan.ttl) + ' cache · Timing ignored' :
       i === 1 ? 'Cache lifetime · ' + duration(plan.ttl) :
       duration(plan.interval) + ' between starts · ' + duration(plan.ttl) + ' cache';
     get('start').textContent = 'Starts at +' + duration(page.start) + ' · Runs for ' + duration(page.runtime);
@@ -449,28 +458,30 @@
       summary(responsive('Regular input','Regular'),p=>num(p.regularTokens)) +
       summary('Total input',p=>num(p.input),'jc-emphasis') +
       summary('Output',p=>num(p.output),'jc-emphasis') +
-      summary('Pricing tier',p=>p.long ? responsive('Long context','Long') : responsive('Short context','Short'),'jc-division') +
+      summary(responsive('Cache lifetime','Lifetime'),p=>p.write ? duration(plan.ttl) : '—','jc-division') +
+      summary('Pricing tier',p=>p.long ? responsive('Long context','Long') : responsive('Short context','Short')) +
       summary('Input cost',p=>amount(p.inputCost)) +
       summary('Output cost',p=>amount(p.outputCost)) +
       summary('Page cost',p=>amount(p.cost),'jc-emphasis') +
       summary(responsive('Budget left','Left'),p=>amount(p.left));
-    const gap = duration(plan.interval) + ' between full pages';
+    const gap = duration(plan.interval) + ' between page starts';
     const assumed = config.cacheScenario === 'hits' ? 'Full reuse assumed' :
+      config.cacheScenario === 'misses' ? 'All lookups assumed to miss' :
       'Assumed miss on page ' + config.cacheScenario.slice(-1);
     get('scenario').textContent = config.cacheScenario === 'off' ? 'Caching off · All input at regular prices' :
       plan.timed ? gap + ' · ' + duration(plan.ttl) + ' cache · ' +
         (plan.interval >= plan.ttl ? 'Misses assumed' : 'Hits assumed') :
-        assumed + ' · Timing ignored · ' + gap;
+        assumed + ' · ' + duration(plan.ttl) + ' cache · Timing ignored';
   }
   function settings() {
-    return {budgetUsd:slider.valueAsNumber,cacheScenario:strategy.value,tokensPerSecond:speed.valueAsNumber,
-      delaySeconds:delay.valueAsNumber,pageCap:cap.valueAsNumber,skipLastWrite:skip.checked};
+    return {budgetUsd:slider.valueAsNumber,cacheLifetime:lifetime.value,cacheScenario:strategy.value,
+      tokensPerSecond:speed.valueAsNumber,delaySeconds:delay.valueAsNumber,pageCap:cap.valueAsNumber,skipLastWrite:skip.checked};
   }
   function render() {
     const config = settings();
     lastRender = JSON.stringify(config);
     get('dollars').textContent = '$' + config.budgetUsd;
-    skip.disabled = config.cacheScenario === 'off';
+    lifetime.disabled = skip.disabled = config.cacheScenario === 'off';
     const invalid = [speed, delay, cap].find(field => !field.validity.valid);
     get('error').hidden = !invalid;
     get('results').hidden = !!invalid;
@@ -532,7 +543,8 @@
     loadNumber(speed,d?.tokensPerSecond,45);
     loadNumber(delay,d?.delaySeconds,0);
     loadNumber(cap,d?.pageCap,128000);
-    strategy.value = options.includes(d?.cacheScenario) ? d.cacheScenario : 'hits';
+    lifetime.value = d?.cacheLifetime === '30m' ? '30m' : '12h';
+    strategy.value = options.includes(d?.cacheScenario) ? d.cacheScenario : 'timed';
     skip.checked = d?.skipLastWrite === true || d?.cacheScenario === 'skip4';
     const page = state?.privateContent?.page;
     const next = Number.isInteger(page) && page >= 1 && page <= 4 ? page : 2;
@@ -548,7 +560,7 @@
     field.addEventListener('input',render);
     field.addEventListener('change',save);
   }
-  for (const field of [strategy,skip]) field.addEventListener('change',() => {render();save()});
+  for (const field of [lifetime,strategy,skip]) field.addEventListener('change',() => {render();save()});
   window.addEventListener('openai:set_globals',event => {
     const globals = event.detail?.globals;
     if (globals && 'widgetState' in globals) restore(globals.widgetState);
